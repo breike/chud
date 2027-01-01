@@ -385,27 +385,39 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
 
 ## Sites and adapters
 
-* **4chan** — `a.4cdn.org` (through the proxy: a direct answer is truncated),
-  images on `i.4cdn.org`. As of 2027-01 71 of the 77 boards answer; the six
-  closed ones (gif, hc, hm, r, s, soc — all NSFW) are still listed in
-  `/boards.json` but answer 404 on 4chan itself, and for those the reader falls
-  back to the FoolFuuka archive `archived.moe` (`/_/api/chan/index|thread/?board=…`)
-  using the `cf_clearance` cookie from the configured Firefox profile (open the site
-  once in Firefox and pass the Cloudflare check; the status line says so on 403).
-  The archive usually keeps only previews (`media_link` is null, the remote link
-  redirects to the dead 4chan CDN), so archived posts show their thumbnails as
-  images; `greentext` links are parsed as quotes with post refs.
-* **dvach** — `2ch.su` (also `2ch.org`) directly; files redirect to `2ch.su` (redirects are followed). `/test/` is missing from the mobile boards API, so it is appended to the board list by hand.
-* **lainchan** — `vichan_a`, inline files (`tim`/`ext` plus `extra_files` for
-  multi-file posts), Greek board codes (`/λ/`, `/Δ/`, `/Ω/`), thumbs
-  `/{board}/thumb/{tim}.png`; `/test/` is not linked from the front page, so
-  it is appended to the board list; posting reads the anti-bot fields from the
-  live form and POSTs to `/post.php`.
-* **leftypol** — `vichan_a`, files in `files[]` with ready `file_path`/`thumb_path`
-  (webp); needs the `cf_clearance` cookie from the Firefox profile, the Firefox UA
-  and the Tor proxy.
-* **endchan / kohlchan** — `vichan_b`: `postId`/`message`/`creation` (ISO),
-  `files[{originalName,path,thumb,mime}]`, reachable through Tor.
+| Site | Adapter / base | Boards, catalog and thread | Images | Posting | Access |
+| --- | --- | --- | --- | --- | --- |
+| **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | proxy required; Firefox `cf_clearance` for the archive |
+| **dvach** | `dvach`, `2ch.su` (also `2ch.org`) | read; `/test/` added to the board list | read | **yes**: replies and new threads, multiple files | direct; posting cookies kept in `~/.config/chud/cookies.json` |
+| **lainchan** | `vichan_a`, `lainchan.org` | read; Greek board codes (`/λ/`, `/Δ/`, `/Ω/`), `extra_files`, `/test/` added | read | **yes**: replies and new threads, up to 3 files | direct |
+| **leftypol** | `vichan_a`, `leftypol.org` | read (`files[]`) | read (webp) | no (read-only) | proxy + Firefox UA and `cf_clearance` cookie |
+| **endchan** | `vichan_b`, `endchan.org` | read | read | no (read-only) | proxy (usually Tor) |
+| **kohlchan** | `vichan_b`, `kohlchan.net` | read | read | no (read-only) | proxy (usually Tor) |
+
+Details per adapter:
+
+* **4chan** — 71 of 77 boards answer directly (as of 2027-01). The six closed
+  boards (gif, hc, hm, r, s, soc — all NSFW) are still listed in `/boards.json`
+  but answer 404 on 4chan itself; for those the reader falls back to the
+  FoolFuuka archive `archived.moe` (`/_/api/chan/index|thread/?board=…`) with the
+  `cf_clearance` cookie from the configured Firefox profile (open the site once in
+  Firefox and pass the Cloudflare check). The archive usually keeps only previews
+  (`media_link` is null, the remote link redirects to the dead 4chan CDN);
+  `greentext` links are parsed as quotes with post refs. 4chan posting is not
+  implemented (the task captcha/Cloudflare gate needs a browser).
+* **dvach** — files redirect to `2ch.su` (redirects are followed); `/test/` is
+  missing from the mobile boards API, so it is appended by hand. Posting uses the
+  emoji captcha shown in the composer, the SHA-512 `2ch_challenge` proof-of-work,
+  multipart `file[]` uploads and a cookie jar for `usercode_auth` / OP cookies.
+* **lainchan** — inline files (`tim`/`ext` plus `extra_files` for multi-file
+  posts), thumbs `/{board}/thumb/{tim}.png`; `/test/` is not linked from the
+  front page, so it is appended. Posting harvests the hidden anti-bot fields from
+  the live `<form name="post">` and POSTs multipart fields to `/post.php` with
+  `file1`..`file3` (no captcha on the current form).
+* **leftypol** — `files[]` carries ready `file_path`/`thumb_path`; posting is not
+  implemented.
+* **endchan / kohlchan** — `vichan_b`: `postId`/`message`/`creation` (ISO) and
+  `files[{originalName,path,thumb,mime}]`; posting is not implemented.
 
 ## Files on disk
 
