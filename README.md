@@ -1,11 +1,11 @@
 # chud
 
 <p align="center">
-  <img src="docs/themes.gif" alt="A narrow chud window showing one dvach thread in all 49 built-in colour themes" width="460">
+  <img src="docs/themes.gif" alt="A narrow chud window showing a 4chan /wsg/ thread in all 49 built-in colour themes" width="460">
 </p>
 
 <p align="center">
-  <sub>all 49 built-in colour themes in a narrow (single-pane) window — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
+  <sub>all 49 built-in colour themes in a narrow (single-pane) 4chan /wsg/ thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
 </p>
 
 Imageboard reader in Rust + SDL3: 4chan, dvach (makaba) and vichan instances
@@ -328,7 +328,7 @@ src/model.rs     — Board / Thread / Post / FileRef / Span
 src/sites.rs     — adapters: 4chan, dvach, vichan A (lainchan/leftypol), vichan B (endchan/kohlchan)
 src/htmltext.rs  — comment HTML → flat text + ranges (links, quotes, spoilers, >>refs)
 src/net.rs       — background request worker (boards, catalog, thread, images)
-docs/themes.gif  — the README recording: one thread in all 49 colour themes (1 s per frame)
+docs/themes.gif  — the README recording: a /wsg/ thread in all 49 colour themes (1 s per frame)
 ```
 
 ## Tests
