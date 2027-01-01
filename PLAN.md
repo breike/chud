@@ -470,7 +470,7 @@ cache, vim-style text selection (hit-testing via
 
 ## Composer (external editor) and posting
 
-`p` opens a post composer for the current board/thread (`thread = 0` for a new
+`i` opens a post composer for the current board/thread (`thread = 0` for a new
 thread) on dvach; other adapters refuse with a status message.
 `Config.editor_cmd` (or `$VISUAL`/`$EDITOR`/`vi`) is spawned with a unique temp
 file under `$TMPDIR` whose `#chud` lines explain the format in the UI language.

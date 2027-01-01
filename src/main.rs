@@ -1088,7 +1088,7 @@ const SETTING_HELP: &[(&str, &str)] = &[
     ),
     (
         "editor_cmd",
-        "команда редактора для написания постов (клавиша p): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
+        "команда редактора для написания постов (клавиша i): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
     ),
 ];
 
@@ -2695,10 +2695,6 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ),
     (
         "i",
-        "открыть вложения и ответы выбранного поста (в треде)",
-    ),
-    (
-        "p",
         "написать пост во внешнем редакторе (editor_cmd): в треде — ответ, в каталоге/борде — новый тред; file://... в тексте прикрепляет файл, :send отправляет, :cancel или удаление файла отменяет; в окне показана капча, её номера вписываются в строку :captcha (1-8, -1 — такой фигуры нет среди иконок; отправка пока только на dvach)",
     ),
     (
@@ -6321,8 +6317,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                             app.help_open = !app.help_open;
                             app.help_scroll = 0.0;
                         }
-                        Keycode::I => open_post_attachments(&mut app),
-                        Keycode::P => open_compose(&mut app),
+                        Keycode::I => open_compose(&mut app),
                         Keycode::Y => copy_thread_link(&mut app),
                         Keycode::T => {
                             if keymod.contains(Mod::LSHIFTMOD) {

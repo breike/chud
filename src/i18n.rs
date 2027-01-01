@@ -1650,13 +1650,13 @@ static TABLE: &[Row] = &[
         ],
     ),
     (
-        "команда редактора для написания постов (клавиша p): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
+        "команда редактора для написания постов (клавиша i): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
         [
-            "editor command for posts (p): empty — $VISUAL, then $EDITOR, else vi; the temp file path is appended at the end, {file} substitution is supported; the template has a :captcha line for the captcha answer; e.g. nvim or kitty -e nvim",
-            "Editor-Befehl für Beiträge (p): leer — $VISUAL, dann $EDITOR, sonst vi; der Pfad der temporären Datei wird hinten angehängt, {file}-Substitution wird unterstützt; die Vorlage enthält eine Zeile :captcha für die Captcha-Antwort; z. B. nvim oder kitty -e nvim",
-            "comando del editor para publicaciones (p): vacío — $VISUAL, luego $EDITOR, si no vi; la ruta del archivo temporal se añade al final, se admite la sustitución {file}; la plantilla incluye una línea :captcha para la respuesta del captcha; p. ej. nvim o kitty -e nvim",
-            "commande de l'éditeur pour les messages (p) : vide — $VISUAL, puis $EDITOR, sinon vi ; le chemin du fichier temporaire est ajouté à la fin, la substitution {file} est prise en charge ; le modèle contient une ligne :captcha pour la réponse au captcha ; ex. nvim ou kitty -e nvim",
-            "发帖编辑器命令（p）：留空则依次 $VISUAL、$EDITOR，否则 vi；临时文件路径附加在末尾，支持 {file} 替换；模板中有用于填写验证码答案的 :captcha 行；例如 nvim 或 kitty -e nvim",
+            "editor command for posts (i): empty — $VISUAL, then $EDITOR, else vi; the temp file path is appended at the end, {file} substitution is supported; the template has a :captcha line for the captcha answer; e.g. nvim or kitty -e nvim",
+            "Editor-Befehl für Beiträge (i): leer — $VISUAL, dann $EDITOR, sonst vi; der Pfad der temporären Datei wird hinten angehängt, {file}-Substitution wird unterstützt; die Vorlage enthält eine Zeile :captcha für die Captcha-Antwort; z. B. nvim oder kitty -e nvim",
+            "comando del editor para publicaciones (i): vacío — $VISUAL, luego $EDITOR, si no vi; la ruta del archivo temporal se añade al final, se admite la sustitución {file}; la plantilla incluye una línea :captcha para la respuesta del captcha; p. ej. nvim o kitty -e nvim",
+            "commande de l'éditeur pour les messages (i) : vide — $VISUAL, puis $EDITOR, sinon vi ; le chemin du fichier temporaire est ajouté à la fin, la substitution {file} est prise en charge ; le modèle contient une ligne :captcha pour la réponse au captcha ; ex. nvim ou kitty -e nvim",
+            "发帖编辑器命令（i）：留空则依次 $VISUAL、$EDITOR，否则 vi；临时文件路径附加在末尾，支持 {file} 替换；模板中有用于填写验证码答案的 :captcha 行；例如 nvim 或 kitty -e nvim",
         ],
     ),
     (

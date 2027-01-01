@@ -142,7 +142,7 @@ spills out of a narrow window.
 | `user_agent` | User-Agent; defaults to the version from the profile's `compatibility.ini` (cf_clearance requires the UA of the Firefox that obtained the cookie) |
 | `save_dir` | folder the save-destination browser opens at for `Y` / `:save`, default `~/Pictures/chud` (`:set save_dir <dir>`); the file goes into the folder chosen in the browser |
 | `player_cmd` | player command run for videos, default `mpv`; the cached file path is appended as the last argument (`mpv <file>`), `{file}` and `{name}` placeholders are expanded (`:set player_cmd <cmd>`) |
-| `editor_cmd` | external editor command for writing posts (`p`); empty means `$VISUAL`, then `$EDITOR`, else `vi`; the temp file path is appended at the end or substituted for `{file}`; the template has a `:captcha` line for the captcha answer (`:set editor_cmd <cmd>`) |
+| `editor_cmd` | external editor command for writing posts (`i`); empty means `$VISUAL`, then `$EDITOR`, else `vi`; the temp file path is appended at the end or substituted for `{file}`; the template has a `:captcha` line for the captcha answer (`:set editor_cmd <cmd>`) |
 | `font` | path to the UI font; empty — pick a monospace font from the system (`fc-match monospace`) |
 | `sites` | instance table: `base`, `cdn`, `kind` (`chan4`/`dvach`/`vichan_a`/`vichan_b`), `need_proxy`, `need_cookie`, `boards_url` |
 
@@ -173,8 +173,7 @@ needs an adapter in `src/sites.rs`.
 | `gg` / `G` | to the top / bottom |
 | `Ctrl-D` / `Ctrl-U` | half a page down / up |
 | `Enter` / `o` | choose site → board → thread; inside a thread — open the selected post's files and `>>no` replies (several entries open the picker, a single `>>no` opens the post modal) |
-| `i` | the same as `Enter` inside a thread: the selected post's files and `>>no` replies |
-| `p` | write a post in the external editor (`editor_cmd`): in a thread a reply, in a catalog/board a new thread; `file://…` tokens attach files, the `:captcha` line answers the captcha shown in the window (`1`-`8`, `-1` if that shape is absent), `:send` / `:cancel` lines post or cancel (dvach only) |
+| `i` | write a post in the external editor (`editor_cmd`): in a thread a reply, in a catalog/board a new thread; `file://…` tokens attach files, the `:captcha` line answers the captcha shown in the window (`1`-`8`, `-1` if that shape is absent), `:send` / `:cancel` lines post or cancel (dvach only) |
 | `y` | copy a link to the clipboard: the open thread (or the thread selected in the catalog); inside the post modal — a direct link to the post shown |
 | `y` / `Y` (in the image viewer) | copy the image to the clipboard / pick a folder and save (`:copy`, `:save`) |
 | `h` / `Esc` / `Backspace` | back: thread → thread list → board list → site list |
@@ -211,7 +210,7 @@ a direct link to the post shown (`…/thread/123#p456` on 4chan,
 `…/res/123.html#456` on dvach, `…/res/123.html#q456` on vichan,
 `archived.moe/<board>/post/<no>/` for archived boards).
 
-Writing posts (composer): `p` in a thread starts a reply, in a catalog or
+Writing posts (composer): `i` in a thread starts a reply, in a catalog or
 board a new thread. Posting is currently implemented for **dvach** (2ch.su /
 2ch.org); other sites show a status message instead of opening the composer.
 chud creates a temporary file and launches the configured editor (`editor_cmd`,
