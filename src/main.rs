@@ -149,6 +149,7 @@ struct ThreadView {
     width: i32,
     theme: usize,
     slots: Vec<PostSlot>,
+    metas: Vec<String>,
     ys: Vec<f32>,
     hs: Vec<f32>,
     total: f32,
@@ -2360,11 +2361,14 @@ fn rebuild_thread_view(app: &mut App, engine: &ttf::TextEngine, fonts: &Fonts, w
     let wrap = (width - 28).max(120);
     let line_h = fonts.body.height().max(12) as f32;
     let mut slots = Vec::new();
+    let mut metas = Vec::new();
     let mut ys = Vec::new();
     let mut hs = Vec::new();
+    let meta_w = (width as f32 - 20.0).max(60.0);
     let mut y = 0.0f32;
     for p in &th.posts {
         ys.push(y);
+        metas.push(fit_text_local(engine, &fonts.small, &post_meta(p), meta_w));
         let layout = build_body_layout(engine, &fonts.body, &p.text, &p.spans, wrap as f32, line_h);
         let bh = layout.h;
         let mut h = app.post_head_h() + bh;
@@ -2383,6 +2387,7 @@ fn rebuild_thread_view(app: &mut App, engine: &ttf::TextEngine, fonts: &Fonts, w
         width,
         theme: app.theme_idx,
         slots,
+        metas,
         ys,
         hs,
         total: y,
@@ -3500,16 +3505,6 @@ fn draw_thread(
     if need {
         rebuild_thread_view(app, engine, fonts, width_for_layout);
     }
-    // precompute meta lines fitted to the pane width (uses the text pool for measuring)
-    let raw_metas: Vec<String> = app
-        .thread
-        .as_ref()
-        .map(|t| t.posts.iter().map(post_meta).collect())
-        .unwrap_or_default();
-    let metas: Vec<String> = raw_metas
-        .iter()
-        .map(|m| fit_text(app, engine, &fonts.small, m, (w - 24.0).max(60.0)))
-        .collect();
     let tv = match &app.tv {
         Some(v) => v,
         None => return,
@@ -3545,11 +3540,11 @@ fn draw_thread(
         }
         let p = &th.posts[i];
         // meta line
-        let meta = metas.get(i).cloned().unwrap_or_default();
+        let meta = tv.metas.get(i).map(|s| s.as_str()).unwrap_or("");
         app.texts.put(
             engine,
             &fonts.small,
-            &meta,
+            meta,
             x + 12.0,
             py + 4.0,
             if selected { theme.main } else { theme.sub },
@@ -5849,7 +5844,6 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                     let (p, _) = img_temp_path(&url);
                     app.img_paths.insert(url.clone(), p.display().to_string());
                     app.images.insert(url.clone(), tex);
-                    app.tv_dirty = true;
                 } else {
                     app.status = tf(
                         app.lang,

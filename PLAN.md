@@ -341,9 +341,12 @@ and never slices through a UTF-8 char boundary (Cyrillic text used to panic).
 * A pool of `ttf::Text` slots (`Pool`) is reused per frame, keyed by font pointer so
   the weight can never get stuck on a previously used font; on a font change the
   pool and the thread layout are dropped so nothing holds a dangling font pointer.
-* A thread becomes `Vec<PostSlots>` (meta, wrapped body, image block); rebuilt on
-  thread, width or theme change. Only visible posts are drawn (virtual scrolling by
-  `offset_y`).
+* A thread becomes `Vec<PostSlots>` (meta, wrapped body, image block) plus the
+  fitted meta strings, all precomputed once; rebuilt on thread, width/theme change
+  or a font reload, but **not** when thumbnails arrive (textures live in
+  `App.images`, independent of the layout). Only visible posts are drawn
+  (virtual scrolling by `offset_y`), so opening a 900-post thread does not re-fit
+  every meta line each frame.
 * Selection highlight: filled row (`sub_alt`/`main` with alpha) plus a left accent
   bar (`main`).
 * Images: `HashMap<String, Texture>` cache; visible items request the image
