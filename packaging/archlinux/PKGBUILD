@@ -1,7 +1,7 @@
 # Maintainer: breike <eike.beyer@yandex.ru>
 
 pkgname=chud
-pkgver=0.1.0
+pkgver=30.63d8fb1
 pkgrel=1
 pkgdesc="Imageboard reader in Rust + SDL3 (4chan, dvach, vichan)"
 arch=('x86_64')
@@ -30,6 +30,11 @@ prepare() {
 
 build() {
   cd "$srcdir/$pkgname"
+  # GCC LTO objects (e.g. bundled sqlite3.c) end up in Rust rlibs that
+  # rustc links without -flto, so the LTO sections are not resolved.
+  export CFLAGS="${CFLAGS//-flto=auto/}"
+  export CXXFLAGS="${CXXFLAGS//-flto=auto/}"
+  export LDFLAGS="${LDFLAGS//-flto=auto/}"
   cargo build --frozen --release --locked
 }
 
