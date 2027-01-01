@@ -121,7 +121,10 @@ impl Pool {
             slot.wrap = wrap;
         }
         let size = slot.text.size();
-        let _ = slot.text.draw(x, y);
+        // SDL_ttf positions text at fractional coordinates badly: small glyphs
+        // (Iosevka at 13 px) come out jagged/clipped when y is x.5, so snap to
+        // whole pixels.
+        let _ = slot.text.draw(x.round(), y.round());
         size
     }
 }

@@ -355,6 +355,9 @@ and never slices through a UTF-8 char boundary (Cyrillic text used to panic).
 * A pool of `ttf::Text` slots (`Pool`) is reused per frame, keyed by font pointer so
   the weight can never get stuck on a previously used font; on a font change the
   pool and the thread layout are dropped so nothing holds a dangling font pointer.
+* Text is always drawn at whole-pixel coordinates (`round()` in `Pool::put`):
+  SDL_ttf distorts small glyphs (visibly Iosevka at 13 px in the footer) when the
+  draw position is fractional.
 * A thread becomes `Vec<PostSlots>` (meta, wrapped body, image block) plus the
   fitted meta strings, all precomputed once; rebuilt on thread, width/theme change
   or a font reload, but **not** when thumbnails arrive (textures live in
