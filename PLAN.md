@@ -77,7 +77,7 @@ chud/
     htmltext.rs  — comment HTML → flat text + ranges (links, quotes, spoilers)
     net.rs       — background worker: request queue (boards/catalog/thread/image) → events
   docs/
-    themes.gif   — README recording: a 4chan /wsg/ thread in all 49 colour themes, 1 s per frame
+    themes.gif   — README recording: a random 4chan /a/ thread in all 49 colour themes, 1 s per frame
 ```
 
 ## 3. Config
