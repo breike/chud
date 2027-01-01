@@ -497,6 +497,7 @@ keyboard; `?` placeholders and out-of-range tokens are validation errors. On
 text, files, captcha id/challenge, initial keyboard and selected indices; the
 modal stays open (posting flag) so a `CaptchaRetry` can refresh the captcha and
 ask for updated numbers. `Ev::Posted` closes/deletes the temp file on success
-(showing the post number and reloading the thread), or stores the localized
-error and lets the user edit the file again. `:cancel`, deleting the temp file
+(showing the post number, reloading the thread and selecting the sent post via
+`pending_post`), or stores the localized error and lets the user edit the file
+again. `:cancel`, deleting the temp file
 or `Esc` cancels and kills only chud's own editor child process.

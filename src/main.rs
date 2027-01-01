@@ -1609,6 +1609,9 @@ impl App {
                         let follow = if thread > 0 { thread } else { modal_thread };
                         if follow > 0 && self.board.as_deref() == Some(board.as_str()) {
                             self.request_thread(follow);
+                            // request_thread clears pending_post, set it afterwards so
+                            // the reloaded thread selects and scrolls to our new post.
+                            self.pending_post = Some((board, num));
                         }
                     }
                     Ok(posting::PostOutcome::CaptchaRetry(reason)) => {

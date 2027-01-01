@@ -243,7 +243,8 @@ and removed from the message (percent-encode spaces as `%20`). A separate line
 `:send` submits the post: chud solves the captcha through the site API
 (following the re-randomised keyboard by the selected icon images and solving
 the sha512 `2ch_challenge` proof-of-work), uploads the attachments as
-multipart `file[]`, and shows the resulting post number in the status line. If
+multipart `file[]`, reloads the thread and selects/scrolls to the new post (so
+you jump straight to what you sent). If
 a selected icon vanishes from a later keyboard or the captcha is rejected, a
 new captcha is loaded and the modal asks you to update `:captcha` and `:send`
 again. `:cancel` — or deleting the temp file, or `Esc` in chud — cancels.
