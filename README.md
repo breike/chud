@@ -1,5 +1,21 @@
 # chud
 
+Imageboard reader in Rust + SDL3: 4chan, dvach (makaba) and vichan instances
+(lainchan, leftypol, endchan, kohlchan).
+
+Vim-style controls, adaptive layout (one or two panes), colour palettes,
+configurable SOCKS/HTTP proxy, cookie import from a Firefox profile,
+a font picker driven by fontconfig, and a UI translated into six languages.
+
+| Site | Adapter / base | Boards, catalog and thread | Images | Posting | Access |
+| --- | --- | --- | --- | --- | --- |
+| **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | proxy required; Firefox `cf_clearance` for the archive |
+| **dvach** | `dvach`, `2ch.su` (also `2ch.org`) | read; `/test/` added to the board list | read | **yes**: replies and new threads, multiple files | direct; posting cookies kept in `~/.config/chud/cookies.json` |
+| **lainchan** | `vichan_a`, `lainchan.org` | read; Greek board codes (`/λ/`, `/Δ/`, `/Ω/`), `extra_files`, `/test/` added | read | **yes**: replies and new threads, up to 3 files | direct |
+| **leftypol** | `vichan_a`, `leftypol.org` | read (`files[]`) | read (webp) | no (read-only) | proxy + Firefox UA and `cf_clearance` cookie |
+| **endchan** | `vichan_b`, `endchan.org` | read | read | no (read-only) | proxy (usually Tor) |
+| **kohlchan** | `vichan_b`, `kohlchan.net` | read | read | no (read-only) | proxy (usually Tor) |
+
 <p align="center">
   <img src="docs/themes.gif" alt="A narrow chud window showing the 2027 Happy New Year thread on 4chan /a/ in all 49 built-in colour themes" width="460">
 </p>
@@ -7,13 +23,6 @@
 <p align="center">
   <sub>all 49 built-in colour themes in a narrow (single-pane) 4chan /a/ thread — the 2027 Happy New Year thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
 </p>
-
-Imageboard reader in Rust + SDL3: 4chan, dvach (makaba) and vichan instances
-(lainchan, leftypol, endchan, kohlchan).
-
-Vim-style controls, adaptive layout (one or two panes), colour palettes,
-configurable SOCKS/HTTP proxy, cookie import from a Firefox profile,
-a font picker driven by fontconfig, and a UI translated into six languages.
 
 ## Requirements
 
@@ -384,15 +393,6 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
   copied into the chosen folder via `save_after`.
 
 ## Sites and adapters
-
-| Site | Adapter / base | Boards, catalog and thread | Images | Posting | Access |
-| --- | --- | --- | --- | --- | --- |
-| **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | proxy required; Firefox `cf_clearance` for the archive |
-| **dvach** | `dvach`, `2ch.su` (also `2ch.org`) | read; `/test/` added to the board list | read | **yes**: replies and new threads, multiple files | direct; posting cookies kept in `~/.config/chud/cookies.json` |
-| **lainchan** | `vichan_a`, `lainchan.org` | read; Greek board codes (`/λ/`, `/Δ/`, `/Ω/`), `extra_files`, `/test/` added | read | **yes**: replies and new threads, up to 3 files | direct |
-| **leftypol** | `vichan_a`, `leftypol.org` | read (`files[]`) | read (webp) | no (read-only) | proxy + Firefox UA and `cf_clearance` cookie |
-| **endchan** | `vichan_b`, `endchan.org` | read | read | no (read-only) | proxy (usually Tor) |
-| **kohlchan** | `vichan_b`, `kohlchan.net` | read | read | no (read-only) | proxy (usually Tor) |
 
 Details per adapter:
 
