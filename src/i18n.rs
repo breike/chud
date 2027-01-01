@@ -367,13 +367,13 @@ static TABLE: &[Row] = &[
         ],
     ),
     (
-        "Вложения поста  (j/k — выбор, Enter — открыть, Esc — отмена)",
+        "Вложения и ответы поста  (j/k — выбор, Enter — открыть, Esc — отмена)",
         [
-            "Post attachments  (j/k — select, Enter — open, Esc — cancel)",
-            "Anhänge des Beitrags  (j/k — wählen, Enter — öffnen, Esc — abbrechen)",
-            "Adjuntos de la publicación  (j/k — elegir, Enter — abrir, Esc — cancelar)",
-            "Pièces jointes du message  (j/k — choisir, Entrée — ouvrir, Échap — annuler)",
-            "帖子附件（j/k — 选择，Enter — 打开，Esc — 取消）",
+            "Post files and replies  (j/k — select, Enter — open, Esc — cancel)",
+            "Dateien und Antworten des Beitrags  (j/k — wählen, Enter — öffnen, Esc — abbrechen)",
+            "Archivos y respuestas de la publicación  (j/k — elegir, Enter — abrir, Esc — cancelar)",
+            "Fichiers et réponses du message  (j/k — choisir, Entrée — ouvrir, Échap — annuler)",
+            "帖子文件与回复（j/k — 选择，Enter — 打开，Esc — 取消）",
         ],
     ),
     (
@@ -891,23 +891,23 @@ static TABLE: &[Row] = &[
         ],
     ),
     (
-        "сайт → борды; борда → каталог; тред → открыть тред; в треде — открыть вложение поста (при нескольких файлах — список вложений с превью)",
+        "сайт → борды; борда → каталог; тред → открыть тред; в треде — вложения и ответы поста: файлы и ссылки >>no (при нескольких — список; ссылка открывает пост)",
         [
-            "site → boards; board → catalog; thread → open thread; in a thread — open a post attachment (several files open an attachment list with previews)",
-            "Seite → Boards; Board → Katalog; Thread → Thread öffnen; im Thread — Anhang des Beitrags öffnen (bei mehreren Dateien erscheint eine Liste mit Vorschau)",
-            "sitio → tableros; tablero → catálogo; hilo → abrir hilo; en un hilo — abrir el adjunto de la publicación (con varios archivos se muestra la lista con vistas previas)",
-            "site → boards ; board → catalogue ; fil → ouvrir le fil ; dans un fil — ouvrir la pièce jointe d'un message (plusieurs fichiers ouvrent une liste avec aperçus)",
-            "站点 → 板块；板块 → 目录；串 → 打开串；串内 → 打开帖子的附件（多个文件时显示带预览的附件列表）",
+            "site → boards; board → catalog; thread → open thread; in a thread — the post's files and >>no replies (several entries open a list; a >>no opens the post)",
+            "Seite → Boards; Board → Katalog; Thread → Thread öffnen; im Thread — Dateien und >>no-Antworten des Beitrags (mehrere Einträge öffnen eine Liste; ein >>no öffnet den Beitrag)",
+            "sitio → tableros; tablero → catálogo; hilo → abrir hilo; en un hilo — archivos y respuestas >>no de la publicación (varias entradas abren una lista; un >>no abre la publicación)",
+            "site → boards ; board → catalogue ; fil → ouvrir le fil ; dans un fil — fichiers et réponses >>no du message (plusieurs entrées ouvrent une liste ; un >>no ouvre le message)",
+            "站点 → 板块；板块 → 目录；串 → 打开串；串内 — 帖子的文件与 >>no 回复（多项时显示列表；>>no 打开该帖）",
         ],
     ),
     (
-        "открыть вложение выбранного поста (в треде)",
+        "открыть вложения и ответы выбранного поста (в треде)",
         [
-            "open the selected post's attachment (in a thread)",
-            "Anhang des gewählten Beitrags öffnen (im Thread)",
-            "abrir el adjunto del mensaje seleccionado (en un hilo)",
-            "ouvrir la pièce jointe du message sélectionné (dans un fil)",
-            "打开所选帖子的附件（串内）",
+            "open the selected post's files and >>no replies (in a thread)",
+            "Dateien und >>no-Antworten des gewählten Beitrags öffnen (im Thread)",
+            "abrir los archivos y respuestas >>no del mensaje seleccionado (en un hilo)",
+            "ouvrir les fichiers et réponses >>no du message sélectionné (dans un fil)",
+            "打开所选帖子的文件与 >>no 回复（串内）",
         ],
     ),
     (
@@ -1385,6 +1385,77 @@ static TABLE: &[Row] = &[
             "Space — abrir carpeta · Enter — guardar aquí · Esc — cancelar",
             "Espace — ouvrir le dossier · Entrée — enregistrer ici · Échap — annuler",
             "Space — 打开文件夹 · Enter — 保存到此处 · Esc — 取消",
+        ],
+    ),
+    // ---- link copying and the post modal ----
+    (
+        "ссылка скопирована: {url}",
+        [
+            "link copied: {url}",
+            "Link kopiert: {url}",
+            "enlace copiado: {url}",
+            "lien copié : {url}",
+            "已复制链接：{url}",
+        ],
+    ),
+    (
+        "не удалось скопировать в буфер: {e}",
+        [
+            "could not copy to the clipboard: {e}",
+            "Kopieren in die Zwischenablage fehlgeschlagen: {e}",
+            "no se pudo copiar al portapapeles: {e}",
+            "impossible de copier dans le presse-papiers : {e}",
+            "无法复制到剪贴板：{e}",
+        ],
+    ),
+    (
+        "нечего копировать: откройте тред или каталог",
+        [
+            "nothing to copy: open a thread or the catalog",
+            "nichts zu kopieren: öffne einen Thread oder den Katalog",
+            "nada que copiar: abre un hilo o el catálogo",
+            "rien à copier : ouvrez un fil ou le catalogue",
+            "没有可复制的内容：请先打开串或目录",
+        ],
+    ),
+    (
+        "пост не найден в этом треде",
+        [
+            "post not found in this thread",
+            "Beitrag in diesem Thread nicht gefunden",
+            "publicación no encontrada en este hilo",
+            "message introuvable dans ce fil",
+            "本串中找不到该帖子",
+        ],
+    ),
+    (
+        "в этом посте нет вложений и ссылок",
+        [
+            "this post has no files and no replies",
+            "dieser Beitrag enthält keine Dateien und keine Antworten",
+            "esta publicación no tiene archivos ni respuestas",
+            "ce message n'a ni fichier ni réponse",
+            "该帖子没有文件和回复",
+        ],
+    ),
+    (
+        "y — ссылка на пост · Enter — открыть · Esc — назад · PgDn/PgUp — прокрутка",
+        [
+            "y — post link · Enter — open · Esc — back · PgDn/PgUp — scroll",
+            "y — Beitragslink · Enter — öffnen · Esc — zurück · PgDn/PgUp — scrollen",
+            "y — enlace de la publicación · Enter — abrir · Esc — atrás · PgDn/PgUp — desplazar",
+            "y — lien du message · Entrée — ouvrir · Échap — retour · PgDn/PgUp — défilement",
+            "y — 帖子链接 · Enter — 打开 · Esc — 返回 · PgDn/PgUp — 滚动",
+        ],
+    ),
+    (
+        "скопировать ссылку: на тред (в каталоге — на выбранный тред) или на пост в открытой модалке поста",
+        [
+            "copy a link: to the thread (in the catalog — to the selected thread) or to the post shown in the post modal",
+            "Link kopieren: zum Thread (im Katalog — zum gewählten Thread) oder zum Beitrag in der Beitragsansicht",
+            "copiar un enlace: al hilo (en el catálogo — al hilo seleccionado) o a la publicación mostrada en la ventana de publicación",
+            "copier un lien : vers le fil (dans le catalogue — vers le fil sélectionné) ou vers le message affiché dans la fenêtre du message",
+            "复制链接：串链接（目录中为所选串）或帖子窗口中所显示的帖子链接",
         ],
     ),
 ];

@@ -316,7 +316,20 @@ pub fn html_to_text(html: &str) -> (String, Vec<Span>, Vec<u64>) {
 }
 
 fn extract_ref_from_href(href: &str) -> Option<u64> {
-    // …/res/123.html#123 or /b/res/123.html
+    // Post anchors first: /b/res/123.html#456 (dvach), #q456 (vichan),
+    // …/thread/123#p456 (4chan). The anchor is the post number; the number in
+    // the path is the thread (OP), so it must not win when both are present.
+    if let Some(frag) = href.split('#').nth(1) {
+        let digits: String = frag
+            .trim_start_matches(['q', 'p'])
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(no) = digits.parse::<u64>() {
+            return Some(no);
+        }
+    }
+    // No anchor: only a /res/<thread>.html link (counts as the OP reference).
     let after = href.split("/res/").nth(1)?;
     let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse::<u64>().ok()
@@ -381,6 +394,27 @@ pub fn parse_boards(html: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn href_anchor_is_the_post_not_the_thread() {
+        let dvach = "<p><a href=\"/b/res/339530409.html#339531817\" class=\"post-reply-link\">&gt;&gt;339531817</a></p>";
+        let (txt, spans, refs) = super::html_to_text(dvach);
+        assert_eq!(txt, ">>339531817");
+        assert_eq!(refs, vec![339531817]);
+        assert!(spans.iter().any(|s| s.kind == super::SpanKind::PostRef));
+        // vichan anchor with the q prefix
+        let vichan = "<a href=\"/games/res/5.html#q7\">&gt;&gt;7</a>";
+        assert_eq!(super::html_to_text(vichan).2, vec![7]);
+        // 4chan anchor with the p prefix
+        let chan4 =
+            "<a href=\"/a/thread/293162593#p293162646\" class=\"quotelink\">&gt;&gt;293162646</a>";
+        assert_eq!(super::html_to_text(chan4).2, vec![293162646]);
+        // a bare /res/<thread>.html link without an anchor still means the OP
+        assert_eq!(
+            super::html_to_text("<a href=\"/b/res/123.html\">link</a>").2,
+            vec![123]
+        );
+    }
+
     #[test]
     fn foolfuuka_greentext_and_quote_refs() {
         let html = "<span class=\"greentext\"><a href=\"https://archived.moe/gif/post/31626732/\" class=\"backlink\">&gt;&gt;31626732</a></span><br />\nWhy?";

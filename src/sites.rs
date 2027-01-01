@@ -142,6 +142,7 @@ impl Chan4 {
             replies: n(v, "replies") as u32,
             images: n(v, "images") as u32,
             sticky: truthy(v, "sticky"),
+            archived: false,
             posts: vec![Self::post(v, board, cfg, true)],
         }
     }
@@ -348,6 +349,7 @@ fn parse_fuuka_catalog(txt: &str, base: &str, board: &str) -> Result<Vec<Thread>
             replies,
             images: n(entry, "images_omitted") as u32,
             sticky: fuuka_bool(opv, "sticky"),
+            archived: true,
             posts,
         });
     }
@@ -400,6 +402,7 @@ fn parse_fuuka_thread(txt: &str, base: &str, board: &str, no: u64) -> Result<Thr
         replies,
         images: 0,
         sticky: fuuka_bool(opv, "sticky"),
+        archived: true,
         posts,
     })
 }
@@ -544,6 +547,7 @@ impl Site for Dvach {
                     replies: n(t, "posts_count").saturating_sub(1) as u32,
                     images: n(t, "files_count") as u32,
                     sticky: truthy(t, "sticky"),
+                    archived: false,
                     posts: vec![op],
                 });
             }
@@ -698,6 +702,7 @@ impl Site for VichanA {
                             replies: n(t, "replies") as u32,
                             images: n(t, "images") as u32,
                             sticky: truthy(t, "sticky"),
+                            archived: false,
                             posts: vec![ops],
                         });
                     }
@@ -826,6 +831,7 @@ impl Site for VichanB {
                     replies: n(t, "postCount").saturating_sub(1) as u32,
                     images: n(t, "fileCount") as u32,
                     sticky: truthy(t, "pinned"),
+                    archived: false,
                     posts: vec![p],
                 });
             }
@@ -860,6 +866,64 @@ impl Site for VichanB {
         }
         th.replies = th.posts.len().saturating_sub(1) as u32;
         Ok(th)
+    }
+}
+
+/// Default FoolFuuka archive when the site config does not name one.
+const DEFAULT_ARCHIVE: &str = "https://archived.moe";
+/// Human web host of 4chan (the API host in `SiteCfg::base` is `a.4cdn.org`).
+const CHAN4_WEB: &str = "https://boards.4chan.org";
+
+fn archive_base(cfg: &SiteCfg) -> String {
+    cfg.archive_base
+        .clone()
+        .unwrap_or_else(|| DEFAULT_ARCHIVE.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Canonical web page of a thread: what `y` puts in the clipboard.
+///
+/// * chan4 — `https://boards.4chan.org/{board}/thread/{no}`; a thread that came
+///   from the archive fallback links to `{archive_base}/{board}/thread/{no}/`.
+/// * dvach, vichan — `{base}/{board}/res/{no}.html`.
+pub fn thread_url(cfg: &SiteCfg, board: &str, no: u64, archived: bool) -> String {
+    match cfg.kind.as_str() {
+        "chan4" if archived => format!("{}/{}/thread/{}/", archive_base(cfg), board, no),
+        "chan4" => format!("{}/{}/thread/{}", CHAN4_WEB, board, no),
+        _ => format!(
+            "{}/{}/res/{}.html",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no
+        ),
+    }
+}
+
+/// Canonical web page of one post inside its thread (direct post link).
+///
+/// * chan4 — `...#p{post}`; archived threads use the FoolFuuka post permalink
+///   `{archive_base}/{board}/post/{post}/`.
+/// * dvach — `...#{post}` (makaba anchor).
+/// * vichan — `...#q{post}` (Tinyboard/vichan anchor).
+pub fn post_url(cfg: &SiteCfg, board: &str, no: u64, post: u64, archived: bool) -> String {
+    match cfg.kind.as_str() {
+        "chan4" if archived => format!("{}/{}/post/{}/", archive_base(cfg), board, post),
+        "chan4" => format!("{}/{}/thread/{}#p{}", CHAN4_WEB, board, no, post),
+        "dvach" => format!(
+            "{}/{}/res/{}.html#{}",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no,
+            post
+        ),
+        _ => format!(
+            "{}/{}/res/{}.html#q{}",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no,
+            post
+        ),
     }
 }
 
@@ -1013,5 +1077,58 @@ mod tests {
         let raw = r#"{"error":"Thread not found."}"#;
         let e = parse_fuuka_thread(raw, "https://archived.moe", "gif", 1).unwrap_err();
         assert!(e.contains("Thread not found"));
+    }
+
+    #[test]
+    fn web_links_per_site() {
+        let chan4 = SiteCfg {
+            base: "https://a.4cdn.org".into(),
+            kind: "chan4".into(),
+            archive_base: Some("https://archived.moe".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::thread_url(&chan4, "a", 293162593, false),
+            "https://boards.4chan.org/a/thread/293162593"
+        );
+        assert_eq!(
+            super::post_url(&chan4, "a", 293162593, 293162646, false),
+            "https://boards.4chan.org/a/thread/293162593#p293162646"
+        );
+        // a closed board thread comes from the archive
+        assert_eq!(
+            super::thread_url(&chan4, "gif", 202, true),
+            "https://archived.moe/gif/thread/202/"
+        );
+        assert_eq!(
+            super::post_url(&chan4, "gif", 202, 204, true),
+            "https://archived.moe/gif/post/204/"
+        );
+        let dvach = SiteCfg {
+            base: "https://2ch.hk".into(),
+            kind: "dvach".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::thread_url(&dvach, "b", 339542352, false),
+            "https://2ch.hk/b/res/339542352.html"
+        );
+        assert_eq!(
+            super::post_url(&dvach, "b", 339542352, 339543928, false),
+            "https://2ch.hk/b/res/339542352.html#339543928"
+        );
+        let vichan = SiteCfg {
+            base: "https://leftypol.org".into(),
+            kind: "vichan_a".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::thread_url(&vichan, "games", 5, false),
+            "https://leftypol.org/games/res/5.html"
+        );
+        assert_eq!(
+            super::post_url(&vichan, "games", 5, 7, false),
+            "https://leftypol.org/games/res/5.html#q7"
+        );
     }
 }

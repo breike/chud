@@ -58,6 +58,9 @@ pub struct Thread {
     pub replies: u32,
     pub images: u32,
     pub sticky: bool,
+    /// true when the thread came from the FoolFuuka archive fallback
+    /// (closed 4chan boards): its web links point at the archive, not 4chan.
+    pub archived: bool,
 }
 
 impl Thread {

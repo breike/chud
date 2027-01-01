@@ -23,7 +23,7 @@ use sdl3::ttf;
 
 use config::Config;
 use i18n::{tf, tr, Lang};
-use model::{Board, FileRef, Post, Thread};
+use model::{Board, FileRef, Post, Span, SpanKind, Thread};
 use net::{Cmd, Ev};
 use theme::Theme;
 
@@ -137,7 +137,7 @@ struct Fonts {
 // ---------- thread view ----------
 
 struct PostSlot {
-    text: ttf::Text,
+    layout: BodyLayout,
     body_h: f32,
 }
 
@@ -176,23 +176,86 @@ struct Viewer {
     idx: usize,
 }
 
-/// One attachment of the selected post in the attachment picker modal.
+/// What an attachment-picker / post-modal entry opens.
+#[derive(Clone, Debug, PartialEq)]
+enum AttachTarget {
+    /// A file of the post: index in the thread-wide viewer list (what
+    /// `Viewer::idx` points at).
+    File { view_idx: usize },
+    /// A quoted post (`>>no`): shown in the post modal.
+    Post { no: u64 },
+}
+
+/// One attachment of the selected post in the attachment picker modal: a file
+/// or a `>>no` reference to another post.
 struct AttachItem {
-    /// Index in the thread-wide viewer list (what `Viewer::idx` points at).
-    view_idx: usize,
+    target: AttachTarget,
     thumb: String,
-    url: String,
     name: String,
     meta: String,
 }
 
-/// Modal list of the selected post's attachments with thumbnails.
+/// Modal list of the selected post's attachments and quoted posts.
 struct AttachModal {
     items: Vec<AttachItem>,
     idx: usize,
     scroll: f32,
     last: usize,
     hits: Vec<(f32, f32, f32, f32, usize)>,
+}
+
+/// Modal showing one post (opened from a `>>no` reference): its body text,
+/// its files and its own attachments/quotes, which can be followed further
+/// (`path` keeps the chain so Backspace/Esc steps back).
+struct PostModal {
+    /// Post numbers followed through `>>no`; the last one is shown.
+    path: Vec<u64>,
+    scroll: f32,
+    idx: usize,
+    last: usize,
+    hits: Vec<(f32, f32, f32, f32, usize)>,
+    /// clickable `>>no` boxes inside the shown post body (screen coordinates)
+    ref_hits: Vec<(f32, f32, f32, f32, u64)>,
+    /// cached body layout: (post no, body width, theme idx, layout)
+    layout: Option<(u64, i32, usize, BodyLayout)>,
+    max_scroll: f32,
+    /// height of the body viewport from the last draw (PageUp/PageDown step)
+    view_h: f32,
+    /// vertical scroll of the entry list (files + quoted posts)
+    list_scroll: f32,
+}
+
+impl PostModal {
+    fn new(no: u64) -> PostModal {
+        PostModal {
+            path: vec![no],
+            scroll: 0.0,
+            idx: 0,
+            last: usize::MAX,
+            hits: Vec::new(),
+            ref_hits: Vec::new(),
+            layout: None,
+            max_scroll: 0.0,
+            view_h: 200.0,
+            list_scroll: 0.0,
+        }
+    }
+
+    fn cur(&self) -> u64 {
+        *self.path.last().unwrap_or(&0)
+    }
+
+    /// Forget scroll/selection/layout: after following another post or going back.
+    fn reset_view(&mut self) {
+        self.scroll = 0.0;
+        self.idx = 0;
+        self.last = usize::MAX;
+        self.hits.clear();
+        self.ref_hits.clear();
+        self.layout = None;
+        self.max_scroll = 0.0;
+        self.list_scroll = 0.0;
+    }
 }
 
 /// One row of the save-destination browser.
@@ -375,7 +438,12 @@ struct App {
     help_scroll: f32,
     viewer: Option<Viewer>,
     attach: Option<AttachModal>,
+    post_modal: Option<PostModal>,
     save_modal: Option<SaveModal>,
+    /// SDL clipboard: `y` puts the thread/post link there as plain text
+    clipboard: sdl3::clipboard::ClipboardUtil,
+    /// clickable `>>no` boxes of the thread body of the last drawn frame
+    ref_hits: Vec<(f32, f32, f32, f32, u64)>,
     load_err: Option<String>,
     // rendering
     tv: Option<ThreadView>,
@@ -1261,6 +1329,275 @@ fn file_aspect(f: &FileRef) -> f32 {
     }
 }
 
+// ---------- span-aware post body layout ----------
+
+/// How a run of post text is drawn: plain, greentext quote, link, spoiler or a
+/// clickable `>>no` reference to another post.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SegKind {
+    Text,
+    Quote,
+    Link,
+    Spoiler,
+    PostRef,
+}
+
+const POST_REF_BG: f32 = 0.18;
+
+#[derive(Clone, Debug)]
+struct BodySeg {
+    x: f32,
+    w: f32,
+    text: String,
+    kind: SegKind,
+    /// referenced post number for `SegKind::PostRef`, 0 otherwise
+    no: u64,
+}
+
+#[derive(Clone, Debug)]
+struct BodyLine {
+    y: f32,
+    segs: Vec<BodySeg>,
+}
+
+/// A post body wrapped into lines with per-span kinds and the rectangles of its
+/// `>>no` references (coordinates relative to the body's top-left corner).
+#[derive(Clone, Debug, Default)]
+struct BodyLayout {
+    lines: Vec<BodyLine>,
+    h: f32,
+}
+
+fn span_priority(k: SpanKind) -> u8 {
+    match k {
+        SpanKind::PostRef => 4,
+        SpanKind::Link => 3,
+        SpanKind::Spoiler => 2,
+        SpanKind::Quote => 1,
+    }
+}
+
+fn seg_kind(k: SpanKind) -> SegKind {
+    match k {
+        SpanKind::PostRef => SegKind::PostRef,
+        SpanKind::Link => SegKind::Link,
+        SpanKind::Spoiler => SegKind::Spoiler,
+        SpanKind::Quote => SegKind::Quote,
+    }
+}
+
+/// Foreground colour of a text run for the current theme.
+fn seg_color(theme: Theme, kind: SegKind) -> u32 {
+    match kind {
+        SegKind::Text => theme.text,
+        SegKind::Quote => mix(theme.text, theme.main, 0.4),
+        SegKind::Link => theme.main,
+        SegKind::Spoiler => theme.sub,
+        SegKind::PostRef => theme.main,
+    }
+}
+
+fn measure_cached(
+    engine: &ttf::TextEngine,
+    font: &ttf::Font,
+    s: &str,
+    cache: &mut HashMap<String, f32>,
+) -> f32 {
+    if let Some(w) = cache.get(s) {
+        return *w;
+    }
+    let w = engine
+        .create_text(font, s)
+        .ok()
+        .map(|t| t.size().0 as f32)
+        .unwrap_or(0.0);
+    cache.insert(s.to_string(), w);
+    w
+}
+
+/// Wrap `text` into lines no wider than `wrap_w`, keeping the byte spans
+/// (`>>no`, links, quotes, spoilers) tagged with their kind.
+fn build_body_layout(
+    engine: &ttf::TextEngine,
+    font: &ttf::Font,
+    text: &str,
+    spans: &[Span],
+    wrap_w: f32,
+    line_h: f32,
+) -> BodyLayout {
+    let wrap_w = wrap_w.max(40.0);
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut kinds: Vec<SegKind> = vec![SegKind::Text; chars.len()];
+    let mut prio: Vec<u8> = vec![0; chars.len()];
+    for sp in spans {
+        let a = chars.partition_point(|(b, _)| *b < sp.start);
+        let b = chars.partition_point(|(b, _)| *b < sp.end);
+        let p = span_priority(sp.kind);
+        for k in a..b.min(chars.len()) {
+            if p > prio[k] {
+                prio[k] = p;
+                kinds[k] = seg_kind(sp.kind);
+            }
+        }
+    }
+    let mut cache: HashMap<String, f32> = HashMap::new();
+    let space_w = measure_cached(engine, font, " ", &mut cache);
+
+    // Raw atoms of a line: (text, kind, width)
+    type Atom = (String, SegKind, f32);
+    let mut lines: Vec<Vec<Atom>> = Vec::new();
+    let mut cur: Vec<Atom> = Vec::new();
+    let mut cur_w = 0.0f32;
+    let flush = |cur: &mut Vec<Atom>, lines: &mut Vec<Vec<Atom>>| {
+        while matches!(cur.last(), Some((s, _, _)) if s == " ") {
+            cur.pop();
+        }
+        lines.push(std::mem::take(cur));
+    };
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i].1;
+        if ch == '\n' {
+            flush(&mut cur, &mut lines);
+            cur_w = 0.0;
+            i += 1;
+            continue;
+        }
+        if ch == ' ' {
+            if !cur.is_empty() {
+                cur.push((" ".to_string(), SegKind::Text, space_w));
+                cur_w += space_w;
+            }
+            i += 1;
+            continue;
+        }
+        // a word: run of non-space, non-newline characters
+        let start = i;
+        while i < chars.len() && chars[i].1 != ' ' && chars[i].1 != '\n' {
+            i += 1;
+        }
+        let kind = kinds[start];
+        let word: String = chars[start..i].iter().map(|(_, c)| *c).collect();
+        let w = measure_cached(engine, font, &word, &mut cache);
+        if w <= wrap_w {
+            if !cur.is_empty() && cur_w + w > wrap_w {
+                flush(&mut cur, &mut lines);
+                cur_w = 0.0;
+            }
+            cur.push((word, kind, w));
+            cur_w += w;
+        } else {
+            // a word wider than the line: hard-break it character by character
+            let mut piece = String::new();
+            let mut pw = 0.0f32;
+            for c in word.chars() {
+                let mut cand = piece.clone();
+                cand.push(c);
+                let cw = measure_cached(engine, font, &cand, &mut cache);
+                if !piece.is_empty() && (cur_w + pw + cw > wrap_w || pw + cw > wrap_w) {
+                    cur.push((std::mem::take(&mut piece), kind, pw));
+                    flush(&mut cur, &mut lines);
+                    cur_w = 0.0;
+                }
+                piece.push(c);
+                pw = cw;
+            }
+            if !piece.is_empty() {
+                cur.push((piece, kind, pw));
+                cur_w += pw;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        flush(&mut cur, &mut lines);
+    }
+
+    let mut out_lines: Vec<BodyLine> = Vec::with_capacity(lines.len());
+    for (li, atoms) in lines.into_iter().enumerate() {
+        let y = li as f32 * line_h;
+        // merge adjacent atoms of the same kind into one run
+        let mut runs: Vec<(String, SegKind)> = Vec::new();
+        for (s, k, _) in atoms {
+            match runs.last_mut() {
+                Some((prev, pk)) if *pk == k => prev.push_str(&s),
+                _ => runs.push((s, k)),
+            }
+        }
+        let mut segs = Vec::with_capacity(runs.len());
+        let mut x = 0.0f32;
+        for (s, k) in runs {
+            let w = measure_cached(engine, font, &s, &mut cache);
+            let no = if k == SegKind::PostRef {
+                s.trim_start_matches('>').trim().parse::<u64>().unwrap_or(0)
+            } else {
+                0
+            };
+            segs.push(BodySeg {
+                x,
+                w,
+                text: s,
+                kind: k,
+                no,
+            });
+            x += w;
+        }
+        out_lines.push(BodyLine { y, segs });
+    }
+    let h = out_lines.len() as f32 * line_h;
+    BodyLayout {
+        lines: out_lines,
+        h,
+    }
+}
+
+/// Draw a laid-out post body through the text pool; returns the `>>no` hit
+/// boxes in screen coordinates for the lines inside `clip` = (x, y, w, h).
+#[allow(clippy::too_many_arguments)]
+fn draw_body(
+    texts: &mut Pool,
+    engine: &ttf::TextEngine,
+    font: &ttf::Font,
+    canvas: &mut WindowCanvas,
+    layout: &BodyLayout,
+    ox: f32,
+    oy: f32,
+    theme: Theme,
+    line_h: f32,
+    clip: (f32, f32, f32, f32),
+) -> Vec<(f32, f32, f32, f32, u64)> {
+    let mut hits = Vec::new();
+    for line in &layout.lines {
+        let ly = oy + line.y;
+        if ly + line_h < clip.1 || ly > clip.1 + clip.3 {
+            continue;
+        }
+        for seg in &line.segs {
+            let sx = ox + seg.x;
+            if seg.kind == SegKind::PostRef {
+                canvas.set_blend_mode(BlendMode::Blend);
+                canvas.set_draw_color(col_a(mix(theme.bg, theme.main, POST_REF_BG), 255));
+                let _ = canvas.fill_rect(FRect::new(sx - 1.0, ly, seg.w + 2.0, line_h));
+                canvas.set_blend_mode(BlendMode::None);
+                canvas.set_draw_color(col_a(theme.main, 220));
+                let _ = canvas.fill_rect(FRect::new(sx, ly + line_h - 2.0, seg.w, 1.0));
+                if seg.no > 0 {
+                    hits.push((sx, ly, seg.w, line_h, seg.no));
+                }
+            }
+            texts.put(
+                engine,
+                font,
+                &seg.text,
+                sx,
+                ly,
+                seg_color(theme, seg.kind),
+                -1,
+            );
+        }
+    }
+    hits
+}
+
 /// Lay out the thumbnails of all files of one post as a wrapped grid.
 /// Returns cell offsets (dx, dy, w, h) relative to the content origin plus the
 /// total grid height (0 when the post has no files).
@@ -1292,32 +1629,23 @@ fn rebuild_thread_view(app: &mut App, engine: &ttf::TextEngine, fonts: &Fonts, w
             return;
         }
     };
-    let theme = app.theme();
     let wrap = (width - 28).max(120);
+    let line_h = fonts.body.height().max(12) as f32;
     let mut slots = Vec::new();
     let mut ys = Vec::new();
     let mut hs = Vec::new();
     let mut y = 0.0f32;
     for p in &th.posts {
         ys.push(y);
-        let mut text = match engine.create_text(&fonts.body, " ") {
-            Ok(t) => t,
-            Err(_) => break,
-        };
-        let _ = text.set_wrap_width(wrap);
-        let _ = text.set_color(col(theme.text));
-        let _ = text.set_text(&p.text);
-        let (_, bh) = text.size();
-        let mut h = app.post_head_h() + bh as f32;
+        let layout = build_body_layout(engine, &fonts.body, &p.text, &p.spans, wrap as f32, line_h);
+        let bh = layout.h;
+        let mut h = app.post_head_h() + bh;
         let (_, grid_h) = thumb_grid(&p.files, (wrap - 12) as f32);
         if grid_h > 0.0 {
             h += grid_h + 10.0;
         }
         h += 10.0;
-        slots.push(PostSlot {
-            text,
-            body_h: bh as f32,
-        });
+        slots.push(PostSlot { layout, body_h: bh });
         hs.push(h);
         y += h;
     }
@@ -1635,9 +1963,16 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ),
     (
         "Enter / o",
-        "сайт → борды; борда → каталог; тред → открыть тред; в треде — открыть вложение поста (при нескольких файлах — список вложений с превью)",
+        "сайт → борды; борда → каталог; тред → открыть тред; в треде — вложения и ответы поста: файлы и ссылки >>no (при нескольких — список; ссылка открывает пост)",
     ),
-    ("i", "открыть вложение выбранного поста (в треде)"),
+    (
+        "i",
+        "открыть вложения и ответы выбранного поста (в треде)",
+    ),
+    (
+        "y",
+        "скопировать ссылку: на тред (в каталоге — на выбранный тред) или на пост в открытой модалке поста",
+    ),
     (
         "h / Esc / Backspace",
         "назад: тред → список тредов → список борд → список сайтов",
@@ -2460,6 +2795,7 @@ fn draw_thread(
     let max_scroll = (tv.total - view_h).max(0.0);
     app.thread_scroll = app.thread_scroll.clamp(0.0, max_scroll);
     let scroll = app.thread_scroll;
+    app.ref_hits.clear();
 
     app.texts.begin();
     for i in 0..tv.slots.len() {
@@ -2487,9 +2823,23 @@ fn draw_thread(
             if selected { theme.main } else { theme.sub },
             -1,
         );
-        // body
+        // body: span-coloured runs, `>>no` references highlighted and clickable
         let head_off = app.post_head_h();
-        let _ = tv.slots[i].text.draw(x + 12.0, py + head_off);
+        let body_clip = (x, y0, w, h);
+        let line_h = fonts.body.height().max(12) as f32;
+        let ref_hits = draw_body(
+            &mut app.texts,
+            engine,
+            &fonts.body,
+            canvas,
+            &tv.slots[i].layout,
+            x + 12.0,
+            py + head_off,
+            theme,
+            line_h,
+            body_clip,
+        );
+        app.ref_hits.extend(ref_hits);
         // thumbnails of every file of the post, wrapped into a grid
         let (cells, _) = thumb_grid(&p.files, (w - 28.0).max(60.0));
         let iy = py + head_off + tv.slots[i].body_h + 6.0;
@@ -3360,7 +3710,7 @@ fn draw_attach_modal(
         &fonts.bold,
         tr(
             lang,
-            "Вложения поста  (j/k — выбор, Enter — открыть, Esc — отмена)",
+            "Вложения и ответы поста  (j/k — выбор, Enter — открыть, Esc — отмена)",
         ),
         cx,
         py + 10.0,
@@ -3401,9 +3751,8 @@ fn draw_attach_modal(
             .items
             .iter()
             .map(|it| AttachItem {
-                view_idx: it.view_idx,
+                target: it.target.clone(),
                 thumb: it.thumb.clone(),
-                url: it.url.clone(),
                 name: it.name.clone(),
                 meta: it.meta.clone(),
             })
@@ -3435,22 +3784,42 @@ fn draw_attach_modal(
         }
         let bx = list_x + 10.0;
         let by = ry + (row_h - 2.0 - thumb_h) * 0.5;
-        match app.images.get(&it.thumb) {
-            Some(tex) => {
-                let q = tex.query();
-                let (iw, ih) = (q.width.max(1) as f32, q.height.max(1) as f32);
-                let sc = (thumb_w / iw).min(thumb_h / ih);
-                let dw = iw * sc;
-                let dh = ih * sc;
-                let ox = bx + (thumb_w - dw) * 0.5;
-                let oy = by + (thumb_h - dh) * 0.5;
-                let _ = canvas.copy(tex, None, FRect::new(ox, oy, dw, dh));
-            }
-            None => {
-                canvas.set_blend_mode(BlendMode::Blend);
-                canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
-                let _ = canvas.fill_rect(FRect::new(bx, by, thumb_w, thumb_h));
-                canvas.set_blend_mode(BlendMode::None);
+        if matches!(it.target, AttachTarget::Post { .. }) {
+            // quoted post: a `>>` badge instead of a thumbnail
+            canvas.set_blend_mode(BlendMode::Blend);
+            canvas.set_draw_color(col_a(mix(theme.bg, theme.main, 0.18), 255));
+            let _ = canvas.fill_rect(FRect::new(bx, by, thumb_w, thumb_h));
+            canvas.set_blend_mode(BlendMode::None);
+            canvas.set_draw_color(col_a(theme.main, 200));
+            let _ = canvas.fill_rect(FRect::new(bx, by + thumb_h - 2.0, thumb_w, 1.0));
+            let (tw, th) = measure_text(app, engine, &fonts.bold, ">>", -1);
+            app.texts.put(
+                engine,
+                &fonts.bold,
+                ">>",
+                bx + (thumb_w - tw as f32) * 0.5,
+                by + (thumb_h - th as f32) * 0.5,
+                theme.main,
+                -1,
+            );
+        } else {
+            match app.images.get(&it.thumb) {
+                Some(tex) => {
+                    let q = tex.query();
+                    let (iw, ih) = (q.width.max(1) as f32, q.height.max(1) as f32);
+                    let sc = (thumb_w / iw).min(thumb_h / ih);
+                    let dw = iw * sc;
+                    let dh = ih * sc;
+                    let ox = bx + (thumb_w - dw) * 0.5;
+                    let oy = by + (thumb_h - dh) * 0.5;
+                    let _ = canvas.copy(tex, None, FRect::new(ox, oy, dw, dh));
+                }
+                None => {
+                    canvas.set_blend_mode(BlendMode::Blend);
+                    canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
+                    let _ = canvas.fill_rect(FRect::new(bx, by, thumb_w, thumb_h));
+                    canvas.set_blend_mode(BlendMode::None);
+                }
             }
         }
         let tx = bx + thumb_w + 12.0;
@@ -3509,6 +3878,282 @@ fn draw_attach_modal(
             -1,
         );
     }
+}
+
+/// Draw the post modal: meta, wrapped body with highlighted `>>no` refs,
+/// file thumbnails, then the post's files and quoted posts as a selectable list.
+fn draw_post_modal(
+    app: &mut App,
+    engine: &ttf::TextEngine,
+    fonts: &Fonts,
+    canvas: &mut WindowCanvas,
+    w: f32,
+    h: f32,
+) {
+    let lang = app.lang;
+    let theme = app.theme();
+    let m = (w * 0.04).clamp(8.0, 48.0);
+    let pw = (w - m * 2.0).min(760.0).max(280.0);
+    let px = ((w - pw) / 2.0).max(0.0);
+    let py = (h * 0.03).clamp(8.0, 32.0);
+    let ph = (h - py * 2.0).max(180.0);
+    let pad = (pw * 0.03).clamp(10.0, 18.0);
+    let cx = px + pad;
+    let inner_w = (pw - pad * 2.0).max(120.0);
+
+    canvas.set_blend_mode(BlendMode::Blend);
+    canvas.set_draw_color(col_a(mix(theme.bg, 0x000000, 0.4), 195));
+    let _ = canvas.fill_rect(FRect::new(0.0, 0.0, w, h));
+    canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.6), 248));
+    let _ = canvas.fill_rect(FRect::new(px, py, pw, ph));
+    canvas.set_blend_mode(BlendMode::None);
+    canvas.set_draw_color(col_a(theme.main, 255));
+    let _ = canvas.fill_rect(FRect::new(px, py, pw, 1.0));
+    let _ = canvas.fill_rect(FRect::new(px, py + ph - 1.0, pw, 1.0));
+    let _ = canvas.fill_rect(FRect::new(px, py, 1.0, ph));
+    let _ = canvas.fill_rect(FRect::new(px + pw - 1.0, py, 1.0, ph));
+
+    // the post on show; when the thread no longer has it, close the modal
+    let cur_no = match app.post_modal.as_ref() {
+        Some(mm) => mm.cur(),
+        None => return,
+    };
+    let post = match app
+        .thread
+        .as_ref()
+        .and_then(|t| t.posts.iter().find(|p| p.no == cur_no))
+        .cloned()
+    {
+        Some(p) => p,
+        None => {
+            app.post_modal = None;
+            return;
+        }
+    };
+    let entries = post_entries(app, &post);
+
+    app.texts.begin();
+    let title = fit_text_local(engine, &fonts.bold, &post_meta(&post), inner_w);
+    let (_, th) = app
+        .texts
+        .put(engine, &fonts.bold, &title, cx, py + 10.0, theme.main, -1);
+    let sep_y = py + 10.0 + th as f32 + 6.0;
+    canvas.set_draw_color(col_a(theme.sub, 110));
+    let _ = canvas.fill_rect(FRect::new(cx, sep_y, inner_w, 1.0));
+
+    let row_h = (app.m_body + 8.0).max(24.0);
+    let foot_y = py + ph - pad - app.m_small;
+    let n = entries.len();
+    let list_h = if n == 0 {
+        0.0
+    } else {
+        (n as f32 * row_h).min((ph * 0.34).max(row_h * 2.0))
+    };
+    let list_bottom = foot_y - 4.0;
+    let list_top = list_bottom - list_h;
+    let body_top = sep_y + 6.0;
+    let body_bottom = if n > 0 { list_top - 6.0 } else { foot_y - 4.0 };
+    let body_view_h = (body_bottom - body_top).max(40.0);
+
+    // body layout, cached per (post, width, theme)
+    let wrap_w = (inner_w - 4.0).max(80.0);
+    let line_h = fonts.body.height().max(12) as f32;
+    let theme_idx = app.theme_idx;
+    let need_layout = match app.post_modal.as_ref().and_then(|mm| mm.layout.as_ref()) {
+        Some((lno, lw, lt, _)) => {
+            *lno != cur_no || *lt != theme_idx || (*lw as f32 - wrap_w).abs() > 0.5
+        }
+        None => true,
+    };
+    if need_layout {
+        let layout =
+            build_body_layout(engine, &fonts.body, &post.text, &post.spans, wrap_w, line_h);
+        if let Some(mm) = app.post_modal.as_mut() {
+            mm.layout = Some((cur_no, wrap_w as i32, theme_idx, layout));
+        }
+    }
+    let (cells, grid_h) = thumb_grid(&post.files, inner_w);
+    let content_h = {
+        let lh = app
+            .post_modal
+            .as_ref()
+            .and_then(|mm| mm.layout.as_ref())
+            .map(|(_, _, _, l)| l.h)
+            .unwrap_or(0.0);
+        lh + if grid_h > 0.0 { grid_h + 10.0 } else { 0.0 }
+    };
+    let max_scroll = (content_h - body_view_h).max(0.0);
+    let scroll = {
+        let mm = app.post_modal.as_mut().unwrap();
+        mm.scroll = mm.scroll.clamp(0.0, max_scroll);
+        mm.max_scroll = max_scroll;
+        mm.view_h = body_view_h;
+        mm.scroll
+    };
+
+    // body: text runs with `>>no` boxes, then the post's thumbnails
+    canvas.set_clip_rect(Some(Rect::new(
+        cx as i32,
+        body_top as i32,
+        inner_w as u32,
+        body_view_h as u32,
+    )));
+    let mut ref_hits: Vec<(f32, f32, f32, f32, u64)> = Vec::new();
+    {
+        let layout_ref = app
+            .post_modal
+            .as_ref()
+            .and_then(|mm| mm.layout.as_ref())
+            .map(|(_, _, _, l)| l);
+        if let Some(layout) = layout_ref {
+            ref_hits = draw_body(
+                &mut app.texts,
+                engine,
+                &fonts.body,
+                canvas,
+                layout,
+                cx,
+                body_top - scroll,
+                theme,
+                line_h,
+                (cx, body_top, inner_w, body_view_h),
+            );
+        }
+    }
+    let thumbs_y = body_top - scroll + content_h - if grid_h > 0.0 { grid_h } else { 0.0 };
+    for (f, (dx, dy, cw, ch)) in post.files.iter().zip(cells.iter()) {
+        let ry = thumbs_y + dy;
+        if ry + *ch < body_top || ry > body_top + body_view_h {
+            continue;
+        }
+        let url = f.thumb.clone().unwrap_or_else(|| f.src.clone());
+        let rx = cx + dx;
+        match app.images.get(&url) {
+            Some(tex) => {
+                let q = tex.query();
+                let (iw, ih) = (q.width.max(1) as f32, q.height.max(1) as f32);
+                let sc = (cw / iw).min(*ch / ih);
+                let dw = iw * sc;
+                let dh = ih * sc;
+                let ox = rx + (*cw - dw) * 0.5;
+                let oy = ry + (*ch - dh) * 0.5;
+                let _ = canvas.copy(tex, None, FRect::new(ox, oy, dw, dh));
+            }
+            None => {
+                canvas.set_blend_mode(BlendMode::Blend);
+                canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.75), 200));
+                let _ = canvas.fill_rect(FRect::new(rx, ry, *cw, *ch));
+                canvas.set_blend_mode(BlendMode::None);
+            }
+        }
+    }
+    canvas.set_clip_rect(None);
+
+    // entry list: files first, then `>>no` quoted posts
+    let mut hits: Vec<(f32, f32, f32, f32, usize)> = Vec::new();
+    if n > 0 {
+        canvas.set_draw_color(col_a(theme.sub, 110));
+        let _ = canvas.fill_rect(FRect::new(cx, list_top - 4.0, inner_w, 1.0));
+        let list_scroll = {
+            let mm = app.post_modal.as_mut().unwrap();
+            let rows_total = n as f32 * row_h;
+            if mm.last != mm.idx {
+                let sel_y = mm.idx as f32 * row_h;
+                if sel_y < mm.list_scroll {
+                    mm.list_scroll = sel_y;
+                }
+                if sel_y + row_h > mm.list_scroll + list_h {
+                    mm.list_scroll = sel_y + row_h - list_h;
+                }
+                mm.last = mm.idx;
+            }
+            mm.list_scroll = mm.list_scroll.clamp(0.0, (rows_total - list_h).max(0.0));
+            mm.list_scroll
+        };
+        let sel_idx = app.post_modal.as_ref().map(|mm| mm.idx).unwrap_or(0);
+        canvas.set_clip_rect(Some(Rect::new(
+            cx as i32,
+            list_top as i32,
+            inner_w as u32,
+            list_h as u32,
+        )));
+        for (i, it) in entries.iter().enumerate() {
+            let ry = list_top + i as f32 * row_h - list_scroll;
+            if ry + row_h < list_top || ry > list_top + list_h {
+                continue;
+            }
+            hits.push((cx, ry, inner_w, row_h - 2.0, i));
+            let selected = i == sel_idx;
+            if selected {
+                canvas.set_draw_color(col(mix(theme.bg, theme.sub_alt, 0.85)));
+                let _ = canvas.fill_rect(FRect::new(cx, ry, inner_w, row_h - 2.0));
+                canvas.set_draw_color(col(theme.main));
+                let _ = canvas.fill_rect(FRect::new(cx, ry, 3.0, row_h - 2.0));
+            }
+            let is_post = matches!(it.target, AttachTarget::Post { .. });
+            let name = fit_text_local(engine, &fonts.bold, &it.name, inner_w * 0.55);
+            let (nw, _) = measure_text(app, engine, &fonts.bold, &name, -1);
+            app.texts.put(
+                engine,
+                &fonts.bold,
+                &name,
+                cx + 10.0,
+                ry + 1.0,
+                if is_post {
+                    theme.main
+                } else if selected {
+                    theme.main
+                } else {
+                    theme.text
+                },
+                -1,
+            );
+            if !it.meta.is_empty() {
+                let mx = cx + 10.0 + nw as f32 + 10.0;
+                let mw = (cx + inner_w - mx - 6.0).max(30.0);
+                let meta = fit_text_local(engine, &fonts.small, &it.meta, mw);
+                app.texts.put(
+                    engine,
+                    &fonts.small,
+                    &meta,
+                    mx,
+                    ry + (row_h - 2.0 - app.m_small) * 0.5,
+                    theme.sub,
+                    -1,
+                );
+            }
+        }
+        canvas.set_clip_rect(None);
+    }
+    if let Some(mm) = app.post_modal.as_mut() {
+        mm.hits = hits;
+        mm.ref_hits = ref_hits;
+    }
+
+    // footer: the current status message (e.g. the copied link) or the key hint
+    let foot_txt = if app.status.is_empty() {
+        tr(
+            lang,
+            "y — ссылка на пост · Enter — открыть · Esc — назад · PgDn/PgUp — прокрутка",
+        )
+        .to_string()
+    } else {
+        app.status.clone()
+    };
+    let foot_txt = fit_text_local(engine, &fonts.small, &foot_txt, inner_w);
+    app.texts.put(
+        engine,
+        &fonts.small,
+        &foot_txt,
+        cx,
+        foot_y,
+        if app.status.is_empty() {
+            theme.sub
+        } else {
+            theme.main
+        },
+        -1,
+    );
 }
 
 /// `~/…` instead of the home prefix, for the modal title.
@@ -4048,7 +4693,10 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         help_scroll: 0.0,
         viewer: None,
         attach: None,
+        post_modal: None,
         save_modal: None,
+        clipboard: video.clipboard(),
+        ref_hits: Vec::new(),
         load_err: None,
         set_idx: 0,
         editing: None,
@@ -4147,6 +4795,81 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if app.cmdline.is_some() {
                         handle_cmd_key(&mut app, k, keymod);
+                        continue;
+                    }
+                    if app.post_modal.is_some() {
+                        let n = app
+                            .post_modal
+                            .as_ref()
+                            .map(|m| {
+                                let no = m.cur();
+                                app.thread
+                                    .as_ref()
+                                    .and_then(|t| t.posts.iter().find(|p| p.no == no))
+                                    .map(|p| post_entries(&app, p).len())
+                                    .unwrap_or(0)
+                            })
+                            .unwrap_or(0);
+                        let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+                        match k {
+                            Keycode::Escape | Keycode::H | Keycode::Backspace => {
+                                post_modal_back(&mut app)
+                            }
+                            Keycode::Q => app.post_modal = None,
+                            Keycode::Return | Keycode::O | Keycode::Space => {
+                                open_post_modal_entry(&mut app)
+                            }
+                            Keycode::Y => copy_post_modal_link(&mut app),
+                            Keycode::J | Keycode::Down => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    if m.idx + 1 < n {
+                                        m.idx += 1;
+                                    }
+                                }
+                            }
+                            Keycode::K | Keycode::Up => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    if m.idx > 0 {
+                                        m.idx -= 1;
+                                    }
+                                }
+                            }
+                            Keycode::PageDown => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    let step = (m.view_h * 0.8).max(40.0);
+                                    m.scroll = (m.scroll + step).min(m.max_scroll);
+                                }
+                            }
+                            Keycode::PageUp => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    let step = (m.view_h * 0.8).max(40.0);
+                                    m.scroll = (m.scroll - step).max(0.0);
+                                }
+                            }
+                            Keycode::D if ctrl => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    let step = (m.view_h * 0.8).max(40.0);
+                                    m.scroll = (m.scroll + step).min(m.max_scroll);
+                                }
+                            }
+                            Keycode::U if ctrl => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    let step = (m.view_h * 0.8).max(40.0);
+                                    m.scroll = (m.scroll - step).max(0.0);
+                                }
+                            }
+                            Keycode::Home => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    m.scroll = 0.0;
+                                }
+                            }
+                            Keycode::G if keymod.contains(Mod::LSHIFTMOD) => {
+                                if let Some(m) = app.post_modal.as_mut() {
+                                    m.scroll = m.max_scroll;
+                                }
+                            }
+                            _ => {}
+                        }
                         continue;
                     }
                     if app.attach.is_some() {
@@ -4500,6 +5223,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
                             app.help_scroll = 0.0;
                         }
                         Keycode::I => open_post_attachments(&mut app),
+                        Keycode::Y => copy_thread_link(&mut app),
                         Keycode::T => {
                             if keymod.contains(Mod::LSHIFTMOD) {
                                 cycle_theme(&mut app, -1)
@@ -4859,6 +5583,10 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
             app.texts.begin();
             draw_attach_modal(&mut app, &engine, &fonts, &mut canvas, w, h);
         }
+        if app.post_modal.is_some() {
+            app.texts.begin();
+            draw_post_modal(&mut app, &engine, &fonts, &mut canvas, w, h);
+        }
         if app.save_modal.is_some() {
             draw_save_modal(&mut app, &engine, &fonts, &mut canvas, w, h);
         }
@@ -5034,8 +5762,83 @@ fn post_file_meta(f: &FileRef) -> String {
     meta.join(" · ")
 }
 
-/// Open a post's attachment: a single file goes straight to the viewer, several
-/// files first show the attachment picker with thumbnails.
+/// First index in the thread-wide viewer list that belongs to `post_no`'s files.
+fn viewer_base_of(app: &App, post_no: u64) -> usize {
+    let th = match &app.thread {
+        Some(t) => t,
+        None => return 0,
+    };
+    let mut base = 0usize;
+    for p in &th.posts {
+        if p.no == post_no {
+            break;
+        }
+        for f in &p.files {
+            if !post_file_url(f).is_empty() {
+                base += 1;
+            }
+        }
+    }
+    base
+}
+
+/// First non-empty line of a post, for the one-line preview of a `>>no` entry.
+fn post_snippet(p: &Post, max_chars: usize) -> String {
+    let line = p
+        .text
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    line.chars().take(max_chars).collect()
+}
+
+/// Attachments (files) and quoted posts (`>>no`) of one post, in that order.
+fn post_entries(app: &App, post: &Post) -> Vec<AttachItem> {
+    let lang = app.lang;
+    let th = app.thread.as_ref();
+    let mut items: Vec<AttachItem> = Vec::new();
+    let mut k = viewer_base_of(app, post.no);
+    for f in &post.files {
+        let url = post_file_url(f);
+        if url.is_empty() {
+            continue;
+        }
+        let name = if f.name.is_empty() {
+            tr(lang, "файл").to_string()
+        } else {
+            f.name.clone()
+        };
+        let thumb = f.thumb.clone().unwrap_or_else(|| url.clone());
+        items.push(AttachItem {
+            target: AttachTarget::File { view_idx: k },
+            thumb,
+            name,
+            meta: post_file_meta(f),
+        });
+        k += 1;
+    }
+    for no in &post.refs {
+        if *no == post.no {
+            continue;
+        }
+        let found = th.and_then(|t| t.posts.iter().find(|p| p.no == *no));
+        let meta = match found {
+            Some(p) => post_snippet(p, 80),
+            None => tr(lang, "пост не найден в этом треде").to_string(),
+        };
+        items.push(AttachItem {
+            target: AttachTarget::Post { no: *no },
+            thumb: String::new(),
+            name: format!(">>{}", no),
+            meta,
+        });
+    }
+    items
+}
+
+/// Open a post's attachments: one entry opens at once, several show the
+/// attachment picker (files with thumbnails, then `>>no` quoted posts).
 fn open_post_attachments(app: &mut App) {
     if app.focus != Focus::Thread {
         app.status = tr(
@@ -5045,71 +5848,29 @@ fn open_post_attachments(app: &mut App) {
         .into();
         return;
     }
-    let n_files = app
-        .thread
-        .as_ref()
-        .and_then(|t| t.posts.get(app.post_idx))
-        .map(|p| p.files.len())
-        .unwrap_or(0);
-    if n_files == 0 {
-        app.status = tr(app.lang, "в этом посте нет картинок").into();
-        return;
-    }
-    if n_files == 1 {
-        open_image(app);
-        return;
-    }
-    let lang = app.lang;
-    let (base, items) = {
-        let th = match &app.thread {
-            Some(t) => t,
-            None => return,
-        };
-        let mut base = 0usize;
-        for (pi, p) in th.posts.iter().enumerate() {
-            for f in &p.files {
-                if !post_file_url(f).is_empty() {
-                    if pi == app.post_idx {
-                        break;
-                    }
-                    base += 1;
-                }
-            }
-            if pi == app.post_idx {
-                break;
-            }
-        }
-        let post = &th.posts[app.post_idx];
-        let mut items = Vec::new();
-        let mut k = base;
-        for f in &post.files {
-            let url = post_file_url(f);
-            if url.is_empty() {
-                continue;
-            }
-            let name = if f.name.is_empty() {
-                tr(lang, "файл").to_string()
-            } else {
-                f.name.clone()
-            };
-            let thumb = f.thumb.clone().unwrap_or_else(|| url.clone());
-            items.push(AttachItem {
-                view_idx: k,
-                thumb,
-                url,
-                name,
-                meta: post_file_meta(f),
-            });
-            k += 1;
-        }
-        (base, items)
+    let post = match app.thread.as_ref().and_then(|t| t.posts.get(app.post_idx)) {
+        Some(p) => p.clone(),
+        None => return,
     };
-    let _ = base;
-    for it in &items {
-        app.request_image(&it.thumb);
+    let entries = post_entries(app, &post);
+    if entries.is_empty() {
+        app.status = tr(app.lang, "в этом посте нет вложений и ссылок").into();
+        return;
+    }
+    if entries.len() == 1 {
+        match entries[0].target {
+            AttachTarget::File { .. } => open_image(app),
+            AttachTarget::Post { no } => open_post_modal(app, no),
+        }
+        return;
+    }
+    for it in &entries {
+        if !it.thumb.is_empty() {
+            app.request_image(&it.thumb);
+        }
     }
     app.attach = Some(AttachModal {
-        items,
+        items: entries,
         idx: 0,
         scroll: 0.0,
         last: usize::MAX,
@@ -5117,23 +5878,171 @@ fn open_post_attachments(app: &mut App) {
     });
 }
 
-/// Open the chosen attachment (from the picker) in the image viewer.
+/// Open the chosen attachment (from the picker): a file in the image viewer,
+/// a `>>no` reference in the post modal.
 fn open_attachment(app: &mut App, idx: usize) {
-    let chosen = match app.attach.as_ref().and_then(|a| a.items.get(idx)) {
-        Some(it) => (it.view_idx, it.url.clone()),
+    let target = match app.attach.as_ref().and_then(|a| a.items.get(idx)) {
+        Some(it) => it.target.clone(),
         None => return,
     };
-    app.attach = None;
-    let items = viewer_items(app);
-    if chosen.0 >= items.len() {
+    match target {
+        AttachTarget::File { view_idx } => {
+            app.attach = None;
+            let items = viewer_items(app);
+            if view_idx >= items.len() {
+                return;
+            }
+            app.viewer = Some(Viewer {
+                items,
+                idx: view_idx,
+            });
+            activate_viewer(app);
+        }
+        AttachTarget::Post { no } => open_post_modal(app, no),
+    }
+}
+
+/// A post of the open thread by its number (`None` when not loaded here).
+fn find_thread_post(app: &App, no: u64) -> Option<Post> {
+    app.thread
+        .as_ref()?
+        .posts
+        .iter()
+        .find(|p| p.no == no)
+        .cloned()
+}
+
+/// Show a quoted post in the post modal (starting a fresh chain).
+fn open_post_modal(app: &mut App, no: u64) {
+    let post = match find_thread_post(app, no) {
+        Some(p) => p,
+        None => {
+            app.status = tr(app.lang, "пост не найден в этом треде").into();
+            return;
+        }
+    };
+    app.status = String::new();
+    app.post_modal = Some(PostModal::new(no));
+    for f in &post.files {
+        let url = f.thumb.clone().unwrap_or_else(|| post_file_url(f));
+        if !url.is_empty() {
+            app.request_image(&url);
+        }
+    }
+}
+
+/// Follow a `>>no` from the post modal: show that post, keeping the chain so
+/// Backspace/Esc steps back to the quoting one.
+fn post_modal_follow(app: &mut App, no: u64) {
+    let exists = app
+        .thread
+        .as_ref()
+        .map(|t| t.posts.iter().any(|p| p.no == no))
+        .unwrap_or(false);
+    if !exists {
+        app.status = tr(app.lang, "пост не найден в этом треде").into();
         return;
     }
-    let _ = chosen.1;
-    app.viewer = Some(Viewer {
-        items,
-        idx: chosen.0,
-    });
-    activate_viewer(app);
+    if let Some(m) = app.post_modal.as_mut() {
+        if m.cur() == no {
+            return;
+        }
+        m.path.push(no);
+        m.reset_view();
+    }
+    app.status = String::new();
+}
+
+/// Backspace/Esc in the post modal: one step back in the chain, or close.
+fn post_modal_back(app: &mut App) {
+    if let Some(m) = app.post_modal.as_mut() {
+        if m.path.len() > 1 {
+            m.path.pop();
+            m.reset_view();
+        } else {
+            app.post_modal = None;
+        }
+    }
+}
+
+/// Open the highlighted entry (file or quoted post) of the post modal.
+fn open_post_modal_entry(app: &mut App) {
+    let (no, idx) = match app.post_modal.as_ref() {
+        Some(m) => (m.cur(), m.idx),
+        None => return,
+    };
+    let post = match find_thread_post(app, no) {
+        Some(p) => p,
+        None => return,
+    };
+    let entries = post_entries(app, &post);
+    match entries.get(idx).map(|it| it.target.clone()) {
+        Some(AttachTarget::File { view_idx }) => {
+            app.post_modal = None;
+            app.attach = None;
+            let items = viewer_items(app);
+            if view_idx < items.len() {
+                app.viewer = Some(Viewer {
+                    items,
+                    idx: view_idx,
+                });
+                activate_viewer(app);
+            }
+        }
+        Some(AttachTarget::Post { no: next }) => post_modal_follow(app, next),
+        None => {}
+    }
+}
+
+/// Link to the open thread, or to the thread selected in the catalog.
+fn current_thread_link(app: &App) -> Option<String> {
+    let scfg = app.cfg.site_cfg(&app.site)?;
+    if let Some(t) = &app.thread {
+        return Some(sites::thread_url(scfg, &t.board, t.no, t.archived));
+    }
+    if let (Some(board), Some(t)) = (&app.board, app.catalog.get(app.cat_idx)) {
+        return Some(sites::thread_url(scfg, board, t.no, t.archived));
+    }
+    None
+}
+
+/// Direct link to one post of the open thread.
+fn current_post_link(app: &App, no: u64) -> Option<String> {
+    let scfg = app.cfg.site_cfg(&app.site)?;
+    let t = app.thread.as_ref()?;
+    Some(sites::post_url(scfg, &t.board, t.no, no, t.archived))
+}
+
+/// Put a link into the clipboard and report it in the status line.
+fn copy_link(app: &mut App, url: String) {
+    let lang = app.lang;
+    match app.clipboard.set_clipboard_text(&url) {
+        Ok(()) => app.status = tf(lang, "ссылка скопирована: {url}", &[("url", &url)]),
+        Err(e) => {
+            let es = e.to_string();
+            app.status = tf(lang, "не удалось скопировать в буфер: {e}", &[("e", &es)]);
+        }
+    }
+}
+
+/// `y` outside the modals: copy the thread link (open thread or catalog row).
+fn copy_thread_link(app: &mut App) {
+    match current_thread_link(app) {
+        Some(u) => copy_link(app, u),
+        None => app.status = tr(app.lang, "нечего копировать: откройте тред или каталог").into(),
+    }
+}
+
+/// `y` in the post modal: direct link to the post being shown.
+fn copy_post_modal_link(app: &mut App) {
+    let no = match app.post_modal.as_ref() {
+        Some(m) => m.cur(),
+        None => return,
+    };
+    match current_post_link(app, no) {
+        Some(u) => copy_link(app, u),
+        None => app.status = tr(app.lang, "нечего копировать: откройте тред или каталог").into(),
+    }
 }
 
 fn open_image(app: &mut App) {
@@ -5395,6 +6304,14 @@ fn handle_mouse_move(app: &mut App, x: f32, y: f32, moved: bool) {
         return;
     }
     app.mouse_active = true;
+    if app.post_modal.is_some() {
+        if let Some(i) = app.post_modal.as_ref().and_then(|m| hit(&m.hits, x, y)) {
+            if let Some(m) = app.post_modal.as_mut() {
+                m.idx = i;
+            }
+        }
+        return;
+    }
     if app.save_modal.is_some() {
         if let Some(i) = app.save_modal.as_ref().and_then(|s| hit(&s.hits, x, y)) {
             if let Some(s) = app.save_modal.as_mut() {
@@ -5434,6 +6351,25 @@ fn handle_mouse_move(app: &mut App, x: f32, y: f32, moved: bool) {
 fn handle_mouse_click(app: &mut App, x: f32, y: f32) {
     app.mouse = Some((x, y));
     app.mouse_active = true;
+    if app.post_modal.is_some() {
+        let ref_no = app.post_modal.as_ref().and_then(|m| {
+            m.ref_hits
+                .iter()
+                .find(|(rx, ry, rw, rh, _)| x >= *rx && x < *rx + *rw && y >= *ry && y < *ry + *rh)
+                .map(|h| h.4)
+        });
+        if let Some(no) = ref_no {
+            post_modal_follow(app, no);
+            return;
+        }
+        if let Some(i) = app.post_modal.as_ref().and_then(|m| hit(&m.hits, x, y)) {
+            if let Some(m) = app.post_modal.as_mut() {
+                m.idx = i;
+            }
+            open_post_modal_entry(app);
+        }
+        return;
+    }
     if app.save_modal.is_some() {
         if let Some(i) = app.save_modal.as_ref().and_then(|s| hit(&s.hits, x, y)) {
             let here = matches!(
@@ -5458,6 +6394,18 @@ fn handle_mouse_click(app: &mut App, x: f32, y: f32) {
             open_attachment(app, i);
         }
         return;
+    }
+    if app.focus == Focus::Thread && app.thread.is_some() {
+        // a `>>no` reference highlighted in the thread body
+        let ref_no = app
+            .ref_hits
+            .iter()
+            .find(|(rx, ry, rw, rh, _)| x >= *rx && x < *rx + *rw && y >= *ry && y < *ry + *rh)
+            .map(|h| h.4);
+        if let Some(no) = ref_no {
+            open_post_modal(app, no);
+            return;
+        }
     }
     if app.lang_picker {
         if let Some(i) = hit(&app.lang_picker_hits, x, y) {
@@ -5509,6 +6457,11 @@ fn handle_mouse_wheel(app: &mut App, dy: f32) {
             "[wheel] dy={} settings={} picker={}",
             dy, app.settings_open, app.theme_picker
         );
+    }
+    if let Some(m) = app.post_modal.as_mut() {
+        let step = (m.view_h * 0.25).max(20.0);
+        m.scroll = (m.scroll - dy * step * 3.0).clamp(0.0, m.max_scroll);
+        return;
     }
     if let Some(s) = app.save_modal.as_mut() {
         let row_h = (app.m_body + 12.0).max(26.0);

@@ -131,10 +131,20 @@ struct Post { no: u64, name: String, subject: Option<String>, date: String,
               refs: Vec<u64>, op: bool, capcode: Option<String> }
 struct Span { start: usize, end: usize, kind: SpanKind }  // Link, Quote, Spoiler, PostRef
 struct Thread { no: u64, board: String, subject: String, posts: Vec<Post>,
-                replies: u32, images: u32, sticky: bool }
+                replies: u32, images: u32, sticky: bool, archived: bool }
 ```
 
-`Post.text` is flat UTF-8; `spans` are byte ranges for highlighting/clicking.
+`Post.text` is flat UTF-8; `spans` are byte ranges for highlighting/clicking
+(`PostRef` spans drive the highlighted, clickable `>>no` runs in the thread and the
+post modal). `Post.refs` holds the distinct referenced post numbers; `Span`
+`PostRef` spans come from `>>123` in the text, hrefs contribute through their
+anchor first (`#456`, `#q456`, `#p456`; only a bare `/res/<thread>.html` without
+an anchor counts as the OP), so a quote in a dvach/vichan thread does not add the
+thread number to the reply list. `Thread.archived` is true for threads fetched
+from the FoolFuuka fallback: `sites::thread_url` / `sites::post_url` build the
+canonical web links used by `y` (chan4 web host `boards.4chan.org`, archive
+`/{board}/thread/{no}/` and `/{board}/post/{no}/`, dvach `…/res/{no}.html#{post}`,
+vichan `…/res/{no}.html#q{post}`).
 
 ## 5. Network layer
 
@@ -202,11 +212,25 @@ and never slices through a UTF-8 char boundary (Cyrillic text used to panic).
   loading).
 * **Settings** — form: site, theme, font, lang, proxy, proxy_all, proxy_sites,
   firefox_profile, user_agent, save_dir, player_cmd, with per-setting hover tooltips.
-* **Modals** — help (`?`), image viewer, attachment picker of a multi-file post
-  (thumbnails + names + meta, Enter opens in the viewer), save-destination browser
-  (`SaveModal`: folder list starting at `save_dir`, Enter saves into the chosen folder),
-  theme picker, font picker,
-  language picker.
+* **Modals** — help (`?`), image viewer, attachment picker of a post with several
+  entries (files with thumbnails + names + meta, then `>>no` quoted posts with a
+  `>>` badge and a one-line snippet; Enter opens a file in the viewer or a quoted
+  post in the post modal), post modal (`PostModal`: meta, wrapped body with span
+  colours and clickable `>>no` refs, thumbnails, and a selectable list of its own
+  files and quoted posts; a `>>no` pushes that post onto `path` so
+  `Esc`/`Backspace` steps back, `Q` closes, `y` copies the direct post link),
+  save-destination browser (`SaveModal`: folder list starting at `save_dir`, Enter
+  saves into the chosen folder), theme picker, font picker, language picker.
+  Modals are layered: a post modal opened from the picker keeps the picker
+  underneath, and the post-modal key/mouse branch is checked before the picker's.
+* **Post body layout** (`BodyLayout` in main.rs) — post text is wrapped word by
+  word into `BodyLine`/`BodySeg` runs carrying their `SegKind` (`Text`, `Quote`,
+  `Link`, `Spoiler`, `PostRef`) from `Post.spans`; `draw_body` renders the runs
+  through the `Pool` with per-kind colours (`seg_color`: greentext blended toward
+  `main`, links and post refs in `main`, spoilers in `sub`) and gives every
+  `PostRef` run a tinted background (`POST_REF_BG`), an underline and a hit box so
+  it reads as clickable. Rebuilt with the thread view on width/theme/font changes;
+  the post modal caches one layout per (post, width, theme).
 * **Video viewer** — video files (`.webm`, `.mp4`, … or `mime video/*`) are detected in
   `ViewItem.video`; the viewer draws the poster thumbnail (`thumb`) with an outlined
   `[press space to play via <player>]` hint, where `<player>` is `player_display(player_cmd)`
@@ -234,6 +258,18 @@ and never slices through a UTF-8 char boundary (Cyrillic text used to panic).
   for the footer, which shows the key hint (`Space — open folder · Enter — save here ·
   Esc — cancel`) because the viewer hides the app footer; the title shows the current
   path with `~` and left-side truncation (`fit_path_left`).
+
+* **Link copying and `>>no` interaction** — `y` outside the modals copies the
+  thread link (`sites::thread_url`, from the open thread or the selected catalog
+  row) into the SDL clipboard (`app.clipboard.set_clipboard_text`), `y` in the post
+  modal copies the direct post link (`sites::post_url`), the status line reports
+  the result. `>>no` references in the thread body are clickable through the
+  per-frame `app.ref_hits` boxes; in the post modal through `PostModal.ref_hits`.
+  `post_entries` builds a post's picker/modal rows: its non-empty files in
+  viewer order (`viewer_base_of` maps them to `Viewer::idx`), then its
+  `Post.refs` with the first line of the quoted post (`post_snippet`) or a
+  "post not found" note. One file opens the viewer, one `>>no` opens the modal,
+  nothing shows a status message.
 
 ### Adaptive layout
 * width ≥ 1100 px — two columns: list on the left (40%), open thread on the right;

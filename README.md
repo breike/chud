@@ -30,7 +30,8 @@ Build:
 Runtime (all optional, the reader starts without them):
 
 * `xclip` — clipboard copy of images (`y` in the viewer); without it the status
-  line reports the launch failure.
+  line reports the launch failure. Text links (`y` in a thread or the post modal)
+  go through SDL's own clipboard, so they need no external tool.
 * `mpv` (or another player set through `player_cmd`) — video playback.
 * `fontconfig` (`fc-match`, `fc-list`) — default monospace font and the font
   picker list.
@@ -143,9 +144,10 @@ needs an adapter in `src/sites.rs`.
 | `j` / `k` | down / up through items (sites, boards, threads, posts) |
 | `gg` / `G` | to the top / bottom |
 | `Ctrl-D` / `Ctrl-U` | half a page down / up |
-| `Enter` / `o` | choose site → board → thread; inside a thread — open the selected post's image |
-| `i` | open the selected post's image (inside a thread) |
-| `y` / `Y` (in the image viewer) | copy to the clipboard / pick a folder and save (`:copy`, `:save`) |
+| `Enter` / `o` | choose site → board → thread; inside a thread — open the selected post's files and `>>no` replies (several entries open the picker, a single `>>no` opens the post modal) |
+| `i` | the same as `Enter` inside a thread: the selected post's files and `>>no` replies |
+| `y` | copy a link to the clipboard: the open thread (or the thread selected in the catalog); inside the post modal — a direct link to the post shown |
+| `y` / `Y` (in the image viewer) | copy the image to the clipboard / pick a folder and save (`:copy`, `:save`) |
 | `h` / `Esc` / `Backspace` | back: thread → thread list → board list → site list |
 | `Tab` | toggle focus between the list and the thread (wide window) |
 | `b` | back to the site list (first screen) |
@@ -155,6 +157,24 @@ needs an adapter in `src/sites.rs`.
 | `?` or `:help` | help modal: the full list of hotkeys and commands (j/k, PgDn/PgUp scroll, Esc closes) |
 | `:` | command line: `:q`, `:help`, `:theme nord`, `:set proxy socks5h://…`, `:set ffprofile /path`, `:set site 4chan`, `:set lang de` |
 | `q` | quit |
+
+Link copying and quoted posts: inside a thread (or with a thread selected in the
+catalog) `y` puts its web link into the clipboard — `https://boards.4chan.org/a/thread/…`,
+`https://2ch.hk/b/res/….html` or `https://<vichan>/<board>/res/….html` (threads
+opened from the archive fallback link to `archived.moe`); the status line shows
+what was copied. A `>>no` reference inside a post body is drawn highlighted
+(accent colour, tinted background and underline) and can be clicked — or opened
+from the attachment picker together with the post's files — to show that post in
+a modal: its meta, wrapped body (quotes, links and `>>no` refs keep their colours),
+its thumbnails, and a list of its own files and quoted posts. `j`/`k` select an
+entry, `Enter`/`o`/`Space` (or a click) opens it — a file in the image viewer, a
+`>>no` follows that post further (the chain is kept, `Backspace`/`Esc` steps back
+to the referencing post and finally back to the picker/thread), `PgDn`/`PgUp`,
+`Home`/`Shift-G`, `Ctrl-D`/`Ctrl-U` and the wheel scroll long posts, `Q` closes
+the modal; `y` inside the modal copies a direct link to the post shown
+(`…/thread/123#p456` on 4chan, `…/res/123.html#456` on dvach,
+`…/res/123.html#q456` on vichan, `archived.moe/<board>/post/<no>/` for archived
+boards).
 
 Image viewer: press `Enter` (or `i`) on a post with a file inside a thread — a
 full-window view opens over a dimmed translucent background with the image fitted
@@ -228,7 +248,13 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
 * **thread posts** — every post shows the thumbnails of **all** its files, wrapped
   into a grid (each cell 150 px high, width from the file's aspect ratio capped at
   420 px; placeholders while loading), not just the first one; the post row grows
-  with the grid so the selection highlight and scrolling stay exact.
+  with the grid so the selection highlight and scrolling stay exact. The body is
+  laid out word by word from the parsed spans (`BodyLayout`): greentext is tinted
+  toward the accent colour, links use the accent colour, spoilers are dimmed and
+  `>>no` references get the accent colour, a tinted background and an underline so
+  they read as clickable (`POST_REF_BG`). Reference numbers come from link anchors
+  (`#456`, `#q456`, `#p456`) before any `/res/<thread>.html` path number, so a quote
+  inside a dvach/vichan thread never adds the OP to the list of replies.
 * **video (webm/mp4)** — opening a video file in the viewer shows its poster
   thumbnail with an outlined hint `[press space to play via <player>]` — `<player>` is the
   configured `player_cmd` cut at its first space, so the default `mpv` shows `mpv` and
@@ -241,10 +267,21 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
   `-1`/`-2` dedup suffix, copied straight from the cache without downloading again);
   `y` reports that videos cannot go to the clipboard.
 * **attachment picker** — pressing `Enter`/`o` (or `i`) on a post with more than one
-  file opens a modal list of all its attachments: thumbnail, file name, index,
-  dimensions and size; `j`/`k`, PgUp/PgDn, Home/Shift-G or the mouse wheel move the
-  selection, `Enter`/`o` or a click opens the chosen file in the viewer, `Esc`/`q`
-  cancels. A post with a single file still opens the viewer directly.
+  entry opens a modal list of its files and `>>no` quoted posts: files show a
+  thumbnail, file name, index, dimensions and size; quoted posts show a `>>`
+  badge, `>>number` and the first line of the quoted post (or "post not found in
+  this thread" when it is not loaded here); `j`/`k`, PgUp/PgDn, Home/Shift-G or the
+  mouse wheel move the selection, `Enter`/`o` or a click opens the chosen file in
+  the viewer or the quoted post in the post modal, `Esc`/`q` cancels. A post with a
+  single file still opens the viewer directly, a single `>>no` opens the post modal.
+* **post modal** — shows a quoted post: meta line, wrapped body text with tinted
+  greentext, accent links and highlighted/clickable `>>no` references, the post's
+  thumbnails, and below a list of its own files and quoted posts (`j`/`k` select,
+  `Enter`/`o`/`Space`/click opens, `y` copies a direct post link, `Esc`/`Backspace`
+  steps back along the followed chain or closes, `Q` closes, `PgDn`/`PgUp`/Home/
+  Shift-G/`Ctrl-D`/`Ctrl-U`/wheel scroll the body). The status message (e.g. the
+  copied link) is shown in the modal's own footer because the app footer is
+  dimmed under it.
 * **save-destination browser** — `Y` / `:save` in the viewer opens a modal list of
   folders starting at `save_dir`: the title shows the current path (`~` for the
   home prefix, long paths are cut from the left), the rows are `· this folder
