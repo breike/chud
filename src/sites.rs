@@ -1,0 +1,1017 @@
+//! Site adapters: 4chan, dvach (makaba), vichan A (lainchan, leftypol), vichan B (endchan, kohlchan).
+
+use crate::config::SiteCfg;
+use crate::htmltext::{html_to_text, parse_boards};
+use crate::http::Client;
+use crate::model::*;
+use serde_json::Value;
+
+pub trait Site {
+    fn boards(&self, http: &Client, cfg: &SiteCfg) -> Result<Vec<Board>, String>;
+    fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String>;
+    fn thread(&self, http: &Client, cfg: &SiteCfg, board: &str, no: u64) -> Result<Thread, String>;
+}
+
+pub fn site_for(kind: &str) -> Box<dyn Site> {
+    match kind {
+        "chan4" => Box::new(Chan4),
+        "dvach" => Box::new(Dvach),
+        "vichan_b" => Box::new(VichanB),
+        _ => Box::new(VichanA),
+    }
+}
+
+// ---------- helpers ----------
+
+fn parse_json(text: &str) -> Result<Value, String> {
+    serde_json::from_str::<Value>(text).map_err(|e| {
+        format!(
+            "json: {} (head: {:?})",
+            e,
+            text.chars().take(60).collect::<String>()
+        )
+    })
+}
+
+fn s(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::String(x)) => x.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn opt_s(v: &Value, k: &str) -> Option<String> {
+    let x = s(v, k);
+    if x.is_empty() {
+        None
+    } else {
+        Some(x)
+    }
+}
+
+fn n(v: &Value, k: &str) -> u64 {
+    match v.get(k) {
+        Some(Value::Number(x)) => x.as_u64().unwrap_or(0),
+        Some(Value::String(x)) => x.parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn truthy(v: &Value, k: &str) -> bool {
+    matches!(v.get(k), Some(Value::Number(x)) if x.as_u64().unwrap_or(0) > 0)
+        || matches!(v.get(k), Some(Value::Bool(true)))
+}
+
+fn abs(base: &str, path: &str) -> String {
+    if path.starts_with("http") {
+        path.to_string()
+    } else if path.starts_with('/') {
+        format!("{}{}", base.trim_end_matches('/'), path)
+    } else {
+        format!("{}/{}", base.trim_end_matches('/'), path)
+    }
+}
+
+fn set_body(p: &mut Post, html: &str) {
+    let (text, spans, refs) = html_to_text(html);
+    p.text = text;
+    p.spans = spans;
+    p.refs = refs;
+}
+
+// ---------- 4chan ----------
+
+struct Chan4;
+
+impl Chan4 {
+    fn cdn(cfg: &SiteCfg) -> String {
+        cfg.cdn
+            .clone()
+            .unwrap_or_else(|| "https://i.4cdn.org".to_string())
+    }
+
+    fn file(v: &Value, board: &str, cdn: &str) -> Option<FileRef> {
+        let tim = s(v, "tim");
+        if tim.is_empty() {
+            return None;
+        }
+        let ext = s(v, "ext");
+        Some(FileRef {
+            src: format!("{}/{}/{}{}", cdn, board, tim, ext),
+            thumb: Some(format!("{}/{}/{}s.jpg", cdn, board, tim)),
+            name: s(v, "filename"),
+            size: n(v, "fsize"),
+            w: n(v, "w") as u32,
+            h: n(v, "h") as u32,
+            spoiler: false,
+            mime: String::new(),
+        })
+    }
+
+    fn post(v: &Value, board: &str, cfg: &SiteCfg, op: bool) -> Post {
+        let cdn = Self::cdn(cfg);
+        let mut p = Post {
+            no: n(v, "no"),
+            name: s(v, "name"),
+            subject: opt_s(v, "sub"),
+            date: fmt_unix(n(v, "time") as i64),
+            op,
+            capcode: opt_s(v, "capcode"),
+            ..Default::default()
+        };
+        set_body(&mut p, &s(v, "com"));
+        if let Some(f) = Self::file(v, board, &cdn) {
+            p.files.push(f);
+        }
+        if let Some(Value::Array(arr)) = v.get("files") {
+            for f in arr {
+                if let Some(fr) = Self::file(f, board, &cdn) {
+                    p.files.push(fr);
+                }
+            }
+        }
+        p
+    }
+
+    fn thread_from(v: &Value, board: &str, cfg: &SiteCfg) -> Thread {
+        Thread {
+            no: n(v, "no"),
+            board: board.to_string(),
+            subject: s(v, "sub"),
+            replies: n(v, "replies") as u32,
+            images: n(v, "images") as u32,
+            sticky: truthy(v, "sticky"),
+            posts: vec![Self::post(v, board, cfg, true)],
+        }
+    }
+}
+
+impl Site for Chan4 {
+    fn boards(&self, http: &Client, cfg: &SiteCfg) -> Result<Vec<Board>, String> {
+        let url = cfg
+            .boards_url
+            .clone()
+            .unwrap_or_else(|| format!("{}/boards.json", cfg.base));
+        let v = parse_json(&http.get_text(&url)?)?;
+        let mut out = Vec::new();
+        if let Some(arr) = v.get("boards").and_then(|x| x.as_array()) {
+            for b in arr {
+                out.push(Board {
+                    uri: s(b, "board"),
+                    title: s(b, "title"),
+                    category: String::new(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
+        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let body = match http.get_text(&url) {
+            Ok(t) => t,
+            Err(e) => {
+                // closed 4chan boards (gif, hc, hm, r, s, soc as of 2027-01) return 404
+                // on 4chan itself
+                if e.contains("HTTP 404") {
+                    if let Some(ab) = &cfg.archive_base {
+                        return fuuka_catalog(http, ab, board);
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let v = parse_json(&body)?;
+        let mut out = Vec::new();
+        if let Some(pages) = v.as_array() {
+            for page in pages {
+                if let Some(threads) = page.get("threads").and_then(|x| x.as_array()) {
+                    for t in threads {
+                        out.push(Self::thread_from(t, board, cfg));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn thread(&self, http: &Client, cfg: &SiteCfg, board: &str, no: u64) -> Result<Thread, String> {
+        let url = format!(
+            "{}/{}/thread/{}.json",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no
+        );
+        let body = match http.get_text(&url) {
+            Ok(t) => t,
+            Err(e) => {
+                if e.contains("HTTP 404") {
+                    if let Some(ab) = &cfg.archive_base {
+                        return fuuka_thread(http, ab, board, no);
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let v = parse_json(&body)?;
+        let posts = v
+            .get("posts")
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "no posts array".to_string())?;
+        let mut th = Thread {
+            no,
+            board: board.to_string(),
+            ..Default::default()
+        };
+        for (i, p) in posts.iter().enumerate() {
+            let post = Self::post(p, board, cfg, i == 0);
+            if i == 0 {
+                th.subject = post.subject.clone().unwrap_or_default();
+            }
+            th.posts.push(post);
+        }
+        th.replies = th.posts.len().saturating_sub(1) as u32;
+        Ok(th)
+    }
+}
+
+// ---------- FoolFuuka archive (archived.moe for closed 4chan boards) ----------
+
+fn host_base(url: &str) -> &str {
+    url.trim_end_matches('/')
+}
+
+fn fuuka_bool(v: &Value, k: &str) -> bool {
+    match v.get(k) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(x)) => x.as_u64().unwrap_or(0) > 0,
+        Some(Value::String(x)) => x == "1" || x.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+fn fuuka_capcode(v: &Value) -> Option<String> {
+    let c = s(v, "capcode");
+    if c.is_empty() || c == "N" || c == "n" {
+        None
+    } else {
+        Some(c)
+    }
+}
+
+fn fuuka_media(v: &Value, base: &str) -> Option<FileRef> {
+    let m = v.get("media")?;
+    if m.is_null() {
+        return None;
+    }
+    let thumb = opt_s(m, "thumb_link").map(|t| abs(base, &t));
+    // media_link is null when the archive keeps only the preview; remote_media_link
+    // is an HTML redirect page to the (long dead) 4chan CDN, so it must not be
+    // used as a media source: fall back to the archived thumbnail.
+    let link = opt_s(m, "media_link").map(|t| abs(base, &t));
+    let src = link.or_else(|| thumb.clone())?;
+    let thumb = thumb.or_else(|| Some(src.clone()));
+    Some(FileRef {
+        src,
+        thumb,
+        name: opt_s(m, "media_filename").unwrap_or_default(),
+        size: n(m, "media_size"),
+        w: n(m, "media_w") as u32,
+        h: n(m, "media_h") as u32,
+        spoiler: fuuka_bool(m, "spoiler"),
+        mime: String::new(),
+    })
+}
+
+fn fuuka_post(v: &Value, base: &str, op: bool) -> Post {
+    let html = opt_s(v, "comment_processed")
+        .or_else(|| opt_s(v, "comment"))
+        .or_else(|| opt_s(v, "formatted"))
+        .unwrap_or_default();
+    let (text, spans, refs) = html_to_text(&html);
+    let mut p = Post {
+        no: n(v, "num"),
+        name: s(v, "name"),
+        subject: opt_s(v, "title"),
+        date: fmt_unix(n(v, "timestamp") as i64),
+        text,
+        spans,
+        refs,
+        files: Vec::new(),
+        op,
+        capcode: fuuka_capcode(v),
+    };
+    if let Some(f) = fuuka_media(v, base) {
+        p.files.push(f);
+    }
+    p
+}
+
+/// Response of `/_/api/chan/index/?board=…&page=…`: an object keyed by thread
+/// number, each `{ "op": <post>, "posts": [<post>, …], "omitted": N }`.
+fn parse_fuuka_catalog(txt: &str, base: &str, board: &str) -> Result<Vec<Thread>, String> {
+    let v = parse_json(txt)?;
+    if v.get("error").is_some() {
+        let e = s(&v, "error");
+        return Err(format!("archive: {}", e));
+    }
+    let obj = match v.as_object() {
+        Some(o) => o,
+        None => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    for (_, entry) in obj {
+        let opv = match entry.get("op").filter(|x| !x.is_null()) {
+            Some(o) => o,
+            None => continue,
+        };
+        let op = fuuka_post(opv, base, true);
+        let mut posts = vec![op.clone()];
+        let mut replies = n(entry, "omitted") as u32;
+        if let Some(arr) = entry.get("posts").and_then(|x| x.as_array()) {
+            for pv in arr {
+                posts.push(fuuka_post(pv, base, false));
+            }
+            replies += arr.len() as u32;
+        } else if let Some(map) = entry.get("posts").and_then(|x| x.as_object()) {
+            for pv in map.values() {
+                posts.push(fuuka_post(pv, base, false));
+            }
+            replies += map.len() as u32;
+        }
+        let no = if op.no > 0 { op.no } else { n(entry, "num") };
+        out.push(Thread {
+            no,
+            board: board.to_string(),
+            subject: op.subject.clone().unwrap_or_default(),
+            replies,
+            images: n(entry, "images_omitted") as u32,
+            sticky: fuuka_bool(opv, "sticky"),
+            posts,
+        });
+    }
+    Ok(out)
+}
+
+/// Response of `/_/api/chan/thread/?board=…&num=…`: an object keyed by the op
+/// number, `{ "op": <post>, "posts": { "<num>": <post>, … } }` (posts may be a map
+/// or an array depending on the FoolFuuka version).
+fn parse_fuuka_thread(txt: &str, base: &str, board: &str, no: u64) -> Result<Thread, String> {
+    let v = parse_json(txt)?;
+    if v.get("error").is_some() {
+        let e = s(&v, "error");
+        return Err(format!("archive: {}", e));
+    }
+    let entry = v
+        .get(&no.to_string())
+        .or_else(|| v.as_object().and_then(|o| o.values().next()))
+        .unwrap_or(&v);
+    let opv = entry
+        .get("op")
+        .filter(|x| !x.is_null())
+        .or_else(|| {
+            if entry.get("num").is_some() && entry.get("op").is_none() {
+                Some(entry)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "archive: no op in thread response".to_string())?;
+    let op = fuuka_post(opv, base, true);
+    let mut rest: Vec<Post> = Vec::new();
+    if let Some(arr) = entry.get("posts").and_then(|x| x.as_array()) {
+        for pv in arr {
+            rest.push(fuuka_post(pv, base, false));
+        }
+    } else if let Some(map) = entry.get("posts").and_then(|x| x.as_object()) {
+        for pv in map.values() {
+            rest.push(fuuka_post(pv, base, false));
+        }
+    }
+    rest.sort_by_key(|p| p.no);
+    let mut posts = vec![op];
+    posts.extend(rest);
+    let replies = posts.len().saturating_sub(1) as u32;
+    Ok(Thread {
+        no: if no > 0 { no } else { posts[0].no },
+        board: board.to_string(),
+        subject: posts[0].subject.clone().unwrap_or_default(),
+        replies,
+        images: 0,
+        sticky: fuuka_bool(opv, "sticky"),
+        posts,
+    })
+}
+
+fn archive_hint(base: &str, e: &str) -> String {
+    let low = e.to_lowercase();
+    if e.contains("403") || low.contains("just a moment") || low.contains("challenge") {
+        format!(
+            "{} — Cloudflare challenge on {}: open {} in Firefox (profile from firefox_profile), pass the check and press r",
+            e,
+            host_base(base),
+            host_base(base)
+        )
+    } else {
+        e.to_string()
+    }
+}
+
+fn fuuka_catalog(http: &Client, base: &str, board: &str) -> Result<Vec<Thread>, String> {
+    let mut out = Vec::new();
+    for page in 1..=12u32 {
+        let url = format!(
+            "{}/_/api/chan/index/?board={}&page={}",
+            host_base(base),
+            board,
+            page
+        );
+        let txt = match http.get_text(&url) {
+            Ok(t) => t,
+            Err(e) => {
+                if page == 1 {
+                    return Err(archive_hint(base, &e));
+                }
+                break;
+            }
+        };
+        let page_threads = match parse_fuuka_catalog(&txt, base, board) {
+            Ok(v) => v,
+            Err(e) => {
+                if page == 1 {
+                    return Err(format!("{}: {}", url, e));
+                }
+                break;
+            }
+        };
+        if page_threads.is_empty() {
+            break;
+        }
+        out.extend(page_threads);
+    }
+    Ok(out)
+}
+
+fn fuuka_thread(http: &Client, base: &str, board: &str, no: u64) -> Result<Thread, String> {
+    let url = format!(
+        "{}/_/api/chan/thread/?board={}&num={}",
+        host_base(base),
+        board,
+        no
+    );
+    let txt = http.get_text(&url).map_err(|e| archive_hint(base, &e))?;
+    parse_fuuka_thread(&txt, base, board, no).map_err(|e| format!("{}: {}", url, e))
+}
+
+// ---------- dvach (makaba) ----------
+
+struct Dvach;
+
+impl Dvach {
+    fn file(v: &Value, base: &str) -> Option<FileRef> {
+        let path = s(v, "path");
+        if path.is_empty() {
+            return None;
+        }
+        let thumb = opt_s(v, "thumbnail").map(|t| abs(base, &t));
+        Some(FileRef {
+            src: abs(base, &path),
+            thumb,
+            name: s(v, "name"),
+            size: n(v, "size"),
+            w: n(v, "width") as u32,
+            h: n(v, "height") as u32,
+            spoiler: false,
+            mime: String::new(),
+        })
+    }
+
+    fn post(v: &Value, base: &str, op: bool) -> Post {
+        let mut p = Post {
+            no: n(v, "num"),
+            name: s(v, "name"),
+            subject: opt_s(v, "subject"),
+            date: fmt_unix(n(v, "timestamp") as i64),
+            op,
+            capcode: opt_s(v, "trip"),
+            ..Default::default()
+        };
+        set_body(&mut p, &s(v, "comment"));
+        if let Some(Value::Array(arr)) = v.get("files") {
+            for f in arr {
+                if let Some(fr) = Self::file(f, base) {
+                    p.files.push(fr);
+                }
+            }
+        }
+        p
+    }
+}
+
+impl Site for Dvach {
+    fn boards(&self, http: &Client, cfg: &SiteCfg) -> Result<Vec<Board>, String> {
+        let url = cfg
+            .boards_url
+            .clone()
+            .unwrap_or_else(|| format!("{}/api/mobile/v2/boards", cfg.base));
+        let v = parse_json(&http.get_text(&url)?)?;
+        let mut out = Vec::new();
+        if let Some(arr) = v.as_array() {
+            for b in arr {
+                out.push(Board {
+                    uri: s(b, "id"),
+                    title: s(b, "name"),
+                    category: s(b, "category"),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
+        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let v = parse_json(&http.get_text(&url)?)?;
+        let base = cfg.base.clone();
+        let mut out = Vec::new();
+        if let Some(threads) = v.get("threads").and_then(|x| x.as_array()) {
+            for t in threads {
+                let op = Self::post(t, &base, true);
+                out.push(Thread {
+                    no: n(t, "num"),
+                    board: board.to_string(),
+                    subject: op.subject.clone().unwrap_or_default(),
+                    replies: n(t, "posts_count").saturating_sub(1) as u32,
+                    images: n(t, "files_count") as u32,
+                    sticky: truthy(t, "sticky"),
+                    posts: vec![op],
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn thread(&self, http: &Client, cfg: &SiteCfg, board: &str, no: u64) -> Result<Thread, String> {
+        let url = format!(
+            "{}/{}/res/{}.json",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no
+        );
+        let v = parse_json(&http.get_text(&url)?)?;
+        let base = cfg.base.clone();
+        let posts = v
+            .get("threads")
+            .and_then(|x| x.as_array())
+            .and_then(|a| a.first())
+            .and_then(|t| t.get("posts"))
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "no threads[0].posts".to_string())?;
+        let mut th = Thread {
+            no,
+            board: board.to_string(),
+            ..Default::default()
+        };
+        for (i, p) in posts.iter().enumerate() {
+            let post = Self::post(p, &base, i == 0);
+            if i == 0 {
+                th.subject = post.subject.clone().unwrap_or_default();
+            }
+            th.posts.push(post);
+        }
+        th.replies = th.posts.len().saturating_sub(1) as u32;
+        Ok(th)
+    }
+}
+
+// ---------- vichan A (lainchan, leftypol) ----------
+
+struct VichanA;
+
+impl VichanA {
+    fn file_from_fields(v: &Value, base: &str, board: &str) -> Option<FileRef> {
+        // leftypol style: files[] with ready-made paths
+        let fp = s(v, "file_path");
+        if !fp.is_empty() {
+            let tp = opt_s(v, "thumb_path");
+            return Some(FileRef {
+                src: abs(base, &fp),
+                thumb: tp.map(|t| abs(base, &t)),
+                name: s(v, "filename"),
+                size: n(v, "fsize"),
+                w: n(v, "w") as u32,
+                h: n(v, "h") as u32,
+                spoiler: truthy(v, "spoiler"),
+                mime: s(v, "mime"),
+            });
+        }
+        // classic style: tim/ext inline
+        let tim = s(v, "tim");
+        if tim.is_empty() {
+            return None;
+        }
+        let ext = s(v, "ext");
+        let b = base.trim_end_matches('/');
+        Some(FileRef {
+            src: format!("{}/{}/src/{}{}", b, board, tim, ext),
+            thumb: Some(format!("{}/{}/thumb/{}.png", b, board, tim)),
+            name: s(v, "filename"),
+            size: n(v, "fsize"),
+            w: n(v, "w") as u32,
+            h: n(v, "h") as u32,
+            spoiler: false,
+            mime: String::new(),
+        })
+    }
+
+    fn files_of(v: &Value, base: &str, board: &str) -> Vec<FileRef> {
+        let mut out = Vec::new();
+        if let Some(Value::Array(arr)) = v.get("files") {
+            for f in arr {
+                if let Some(fr) = Self::file_from_fields(f, base, board) {
+                    out.push(fr);
+                }
+            }
+        }
+        if let Some(Value::Array(arr)) = v.get("extra_files") {
+            for f in arr {
+                if let Some(fr) = Self::file_from_fields(f, base, board) {
+                    out.push(fr);
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(fr) = Self::file_from_fields(v, base, board) {
+                out.push(fr);
+            }
+        }
+        out
+    }
+
+    fn post(v: &Value, cfg: &SiteCfg, board: &str, op: bool) -> Post {
+        let base = cfg.base.clone();
+        let mut p = Post {
+            no: n(v, "no"),
+            name: s(v, "name"),
+            subject: opt_s(v, "sub"),
+            date: fmt_unix(n(v, "time") as i64),
+            op,
+            capcode: opt_s(v, "capcode"),
+            ..Default::default()
+        };
+        set_body(&mut p, &s(v, "com"));
+        p.files = Self::files_of(v, &base, board);
+        p
+    }
+}
+
+impl Site for VichanA {
+    fn boards(&self, http: &Client, cfg: &SiteCfg) -> Result<Vec<Board>, String> {
+        let url = cfg
+            .boards_url
+            .clone()
+            .unwrap_or_else(|| format!("{}/", cfg.base.trim_end_matches('/')));
+        let html = http.get_text(&url)?;
+        Ok(parse_boards(&html)
+            .into_iter()
+            .map(|(uri, title)| Board {
+                uri,
+                title,
+                category: String::new(),
+            })
+            .collect())
+    }
+
+    fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
+        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let v = parse_json(&http.get_text(&url)?)?;
+        let mut out = Vec::new();
+        if let Some(pages) = v.as_array() {
+            for page in pages {
+                if let Some(threads) = page.get("threads").and_then(|x| x.as_array()) {
+                    for t in threads {
+                        let ops = Self::post(t, cfg, board, true);
+                        out.push(Thread {
+                            no: n(t, "no"),
+                            board: board.to_string(),
+                            subject: s(t, "sub"),
+                            replies: n(t, "replies") as u32,
+                            images: n(t, "images") as u32,
+                            sticky: truthy(t, "sticky"),
+                            posts: vec![ops],
+                        });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn thread(&self, http: &Client, cfg: &SiteCfg, board: &str, no: u64) -> Result<Thread, String> {
+        let url = format!(
+            "{}/{}/res/{}.json",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no
+        );
+        let v = parse_json(&http.get_text(&url)?)?;
+        let posts = v
+            .get("posts")
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "no posts array".to_string())?;
+        let mut th = Thread {
+            no,
+            board: board.to_string(),
+            ..Default::default()
+        };
+        for (i, p) in posts.iter().enumerate() {
+            let post = Self::post(p, cfg, board, i == 0);
+            if i == 0 {
+                th.subject = post.subject.clone().unwrap_or_default();
+            }
+            th.posts.push(post);
+        }
+        th.replies = th.posts.len().saturating_sub(1) as u32;
+        Ok(th)
+    }
+}
+
+// ---------- vichan B (endchan, kohlchan) ----------
+
+struct VichanB;
+
+impl VichanB {
+    fn file(v: &Value, base: &str) -> Option<FileRef> {
+        let path = s(v, "path");
+        if path.is_empty() {
+            return None;
+        }
+        Some(FileRef {
+            src: abs(base, &path),
+            thumb: opt_s(v, "thumb").map(|t| abs(base, &t)),
+            name: opt_s(v, "originalName").unwrap_or_default(),
+            size: n(v, "size"),
+            w: n(v, "width") as u32,
+            h: n(v, "height") as u32,
+            spoiler: false,
+            mime: s(v, "mime"),
+        })
+    }
+
+    fn post(v: &Value, base: &str, op: bool) -> Post {
+        let mut p = Post {
+            no: n(v, "postId"),
+            name: s(v, "name"),
+            subject: opt_s(v, "subject"),
+            date: fmt_iso(&s(v, "creation")),
+            op,
+            capcode: opt_s(v, "signedRole"),
+            ..Default::default()
+        };
+        set_body(&mut p, &s(v, "message"));
+        if let Some(Value::Array(arr)) = v.get("files") {
+            for f in arr {
+                if let Some(fr) = Self::file(f, base) {
+                    p.files.push(fr);
+                }
+            }
+        }
+        p
+    }
+}
+
+impl Site for VichanB {
+    fn boards(&self, http: &Client, cfg: &SiteCfg) -> Result<Vec<Board>, String> {
+        let url = cfg
+            .boards_url
+            .clone()
+            .unwrap_or_else(|| format!("{}/", cfg.base.trim_end_matches('/')));
+        let html = http.get_text(&url)?;
+        Ok(parse_boards(&html)
+            .into_iter()
+            .map(|(uri, title)| Board {
+                uri,
+                title,
+                category: String::new(),
+            })
+            .collect())
+    }
+
+    fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
+        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let v = parse_json(&http.get_text(&url)?)?;
+        let base = cfg.base.clone();
+        let mut out = Vec::new();
+        if let Some(threads) = v.as_array() {
+            for t in threads {
+                let mut p = Post {
+                    no: n(t, "threadId"),
+                    subject: opt_s(t, "subject"),
+                    date: fmt_iso(&s(t, "creation")),
+                    op: true,
+                    ..Default::default()
+                };
+                set_body(&mut p, &s(t, "message"));
+                if let Some(Value::Array(arr)) = t.get("files") {
+                    for f in arr {
+                        if let Some(fr) = Self::file(f, &base) {
+                            p.files.push(fr);
+                        }
+                    }
+                }
+                out.push(Thread {
+                    no: n(t, "threadId"),
+                    board: board.to_string(),
+                    subject: s(t, "subject"),
+                    replies: n(t, "postCount").saturating_sub(1) as u32,
+                    images: n(t, "fileCount") as u32,
+                    sticky: truthy(t, "pinned"),
+                    posts: vec![p],
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn thread(&self, http: &Client, cfg: &SiteCfg, board: &str, no: u64) -> Result<Thread, String> {
+        let url = format!(
+            "{}/{}/res/{}.json",
+            cfg.base.trim_end_matches('/'),
+            board,
+            no
+        );
+        let v = parse_json(&http.get_text(&url)?)?;
+        let base = cfg.base.clone();
+        let posts = v
+            .get("posts")
+            .and_then(|x| x.as_array())
+            .ok_or_else(|| "no posts array".to_string())?;
+        let mut th = Thread {
+            no,
+            board: board.to_string(),
+            ..Default::default()
+        };
+        for (i, p) in posts.iter().enumerate() {
+            let post = Self::post(p, &base, i == 0);
+            if i == 0 {
+                th.subject = post.subject.clone().unwrap_or_default();
+            }
+            th.posts.push(post);
+        }
+        th.replies = th.posts.len().saturating_sub(1) as u32;
+        Ok(th)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chan4_catalog() {
+        let raw = r#"[
+          {"page":0,"threads":[{"no":100,"sub":"hi","com":"<b>hello</b><br>>>101","name":"Anon","time":1700000000,"replies":5,"images":2,"tim":123,"ext":".png","filename":"a","fsize":100,"w":10,"h":20,"tn_w":5,"tn_h":10,"md5":"x"}]}
+        ]"#;
+        let cfg = SiteCfg {
+            base: "https://a.4cdn.org".into(),
+            cdn: Some("https://i.4cdn.org".into()),
+            kind: "chan4".into(),
+            need_cookie: false,
+            need_proxy: false,
+            boards_url: None,
+            archive_base: None,
+        };
+        let v = parse_json(raw).unwrap();
+        let t = Chan4::thread_from(&v.as_array().unwrap()[0]["threads"][0], "b", &cfg);
+        assert_eq!(t.no, 100);
+        assert_eq!(t.posts[0].text, "hello\n>>101");
+        assert_eq!(t.posts[0].files[0].src, "https://i.4cdn.org/b/123.png");
+        assert_eq!(t.posts[0].refs, vec![101]);
+    }
+
+    #[test]
+    fn dvach_thread() {
+        let raw = r#"{"threads":[{"posts":[
+            {"num":1,"comment":"<p>op <br>text</p>","timestamp":1700000000,"files":[{"name":"a.png","path":"/b/src/1/a.png","thumbnail":"/b/thumb/1/as.jpg","size":5,"width":3,"height":4}]},
+            {"num":2,"comment":"&gt;&gt;1","timestamp":1700000100}
+        ]}]}"#;
+        let cfg = SiteCfg {
+            base: "https://2ch.hk".into(),
+            cdn: None,
+            kind: "dvach".into(),
+            need_cookie: false,
+            need_proxy: false,
+            boards_url: None,
+            archive_base: None,
+        };
+        let v = parse_json(raw).unwrap();
+        let posts = v["threads"][0]["posts"].as_array().unwrap();
+        let p0 = Dvach::post(&posts[0], &cfg.base, true);
+        assert_eq!(p0.no, 1);
+        assert_eq!(p0.text, "op\ntext");
+        assert_eq!(p0.files[0].src, "https://2ch.hk/b/src/1/a.png");
+        assert_eq!(
+            p0.files[0].thumb.as_deref(),
+            Some("https://2ch.hk/b/thumb/1/as.jpg")
+        );
+        let p1 = Dvach::post(&posts[1], &cfg.base, false);
+        assert_eq!(p1.refs, vec![1]);
+    }
+
+    #[test]
+    fn vichan_a_leftypol_files() {
+        let raw = r#"{"posts":[{"no":5,"com":"<span class=\"quote\">&gt;quote</span>","time":1700000000,"files":[{"file_path":"/games/src/1-0.jpg","thumb_path":"/games/thumb/1-0.webp","fsize":7,"w":2,"h":3,"spoiler":false,"filename":"1-0"}]}]}"#;
+        let cfg = SiteCfg {
+            base: "https://leftypol.org".into(),
+            cdn: None,
+            kind: "vichan_a".into(),
+            need_cookie: true,
+            need_proxy: true,
+            boards_url: None,
+            archive_base: None,
+        };
+        let v = parse_json(raw).unwrap();
+        let p = VichanA::post(&v["posts"][0], &cfg, "games", true);
+        assert_eq!(p.files[0].src, "https://leftypol.org/games/src/1-0.jpg");
+        assert_eq!(
+            p.files[0].thumb.as_deref(),
+            Some("https://leftypol.org/games/thumb/1-0.webp")
+        );
+        assert!(p.text.contains(">quote"));
+    }
+
+    #[test]
+    fn vichan_b_post() {
+        let raw = r#"{"posts":[{"postId":42,"name":"Bernd","message":"<b>hello</b>","creation":"2026-12-25T07:09:25.244Z","files":[{"originalName":"x.mp4","path":"/.media/abc.mp4","thumb":"/.media/t_abc","mime":"video/mp4","size":10,"width":6,"height":4}]}]}"#;
+        let v = parse_json(raw).unwrap();
+        let p = VichanB::post(&v["posts"][0], "https://kohlchan.net", true);
+        assert_eq!(p.no, 42);
+        assert_eq!(p.date, "2026-12-25 07:09");
+        assert_eq!(p.files[0].src, "https://kohlchan.net/.media/abc.mp4");
+        assert_eq!(
+            p.files[0].thumb.as_deref(),
+            Some("https://kohlchan.net/.media/t_abc")
+        );
+    }
+    #[test]
+    fn fuuka_catalog_parsing() {
+        let raw = r#"{
+            "101": {
+                "op": {"num":101,"title":"webm thread","comment_processed":"<p>op text</p>","timestamp":1700000000,"sticky":false,
+                       "media":{"media_link":"/gif/image/0001/01/abcdef.webm","thumb_link":"/gif/thumb/0001/01/abcdef.jpg","media_filename":"clip.webm","media_size":123,"media_w":640,"media_h":360,"spoiler":false}},
+                "posts": [
+                    {"num":102,"comment":"&gt;&gt;101 reply","timestamp":1700000100,"media":null}
+                ],
+                "omitted": 7,
+                "images_omitted": 2
+            }
+        }"#;
+        let ths = parse_fuuka_catalog(raw, "https://archived.moe", "gif").unwrap();
+        assert_eq!(ths.len(), 1);
+        let t = &ths[0];
+        assert_eq!(t.no, 101);
+        assert_eq!(t.subject, "webm thread");
+        assert_eq!(t.replies, 8);
+        assert_eq!(t.posts.len(), 2);
+        assert_eq!(t.posts[0].text, "op text");
+        assert_eq!(t.posts[1].refs, vec![101]);
+        let f = &t.posts[0].files[0];
+        assert_eq!(f.src, "https://archived.moe/gif/image/0001/01/abcdef.webm");
+        assert_eq!(
+            f.thumb.as_deref(),
+            Some("https://archived.moe/gif/thumb/0001/01/abcdef.jpg")
+        );
+        assert_eq!(f.name, "clip.webm");
+        assert_eq!(f.w, 640);
+    }
+
+    #[test]
+    fn fuuka_thread_parsing() {
+        let raw = r#"{
+            "202": {
+                "op": {"num":202,"title":null,"name":"Anonymous","trip":"!!abc","comment":"<p>hello</p>","timestamp":1700000200,"capcode":"N","media":null},
+                "posts": {
+                    "204": {"num":204,"name":"Bob","comment":"second","timestamp":1700000300,"media":null},
+                    "203": {"num":203,"comment":"first","timestamp":1700000250,
+                            "media":{"media_link":null,"thumb_link":"/gif/thumb/0002/02/t.jpg","media_filename":"pic.gif","media_size":9,"media_w":10,"media_h":20,"spoiler":true}}
+                }
+            }
+        }"#;
+        let th = parse_fuuka_thread(raw, "https://archived.moe", "gif", 202).unwrap();
+        assert_eq!(th.no, 202);
+        assert_eq!(th.posts.len(), 3);
+        assert_eq!(th.posts[1].no, 203);
+        assert_eq!(th.posts[2].no, 204);
+        let f = &th.posts[1].files[0];
+        assert_eq!(f.src, "https://archived.moe/gif/thumb/0002/02/t.jpg");
+        assert!(f.spoiler);
+        assert_eq!(th.posts[0].capcode, None);
+    }
+
+    #[test]
+    fn fuuka_error_body() {
+        let raw = r#"{"error":"Thread not found."}"#;
+        let e = parse_fuuka_thread(raw, "https://archived.moe", "gif", 1).unwrap_err();
+        assert!(e.contains("Thread not found"));
+    }
+}
