@@ -426,11 +426,12 @@ Details per adapter:
 
 ## Files on disk
 
-* `~/.config/chud/config.json` — settings; a broken file is kept as
-  `config.json.bak-<time>`.
+* `~/.config/chud/config.json` — settings, written atomically (temp file +
+  rename); a broken file is kept as `config.json.bak-<time>`.
 * `~/.config/chud/cookies.json` — chud's own cookie jar (cookies received
-  from sites such as `usercode_auth` and `op_<board>_<thread>`); safe to
-  delete, Firefox `cookies.sqlite` remains a read-only fallback.
+  from sites such as `usercode_auth` and `op_<board>_<thread>`), also written
+  atomically; safe to delete, Firefox `cookies.sqlite` remains a read-only
+  fallback.
 * `$TMPDIR/chud-img/<hash>.<ext>` — downloaded images and videos (the video
   cache reused across runs by `Space` in the viewer); safe to delete.
 * Saved files go into the folder chosen in the save-destination browser (the

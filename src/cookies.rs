@@ -283,7 +283,7 @@ impl Jar {
             cookies: self.cookies.iter().filter(|c| c.persist).cloned().collect(),
         };
         if let Ok(s) = serde_json::to_string_pretty(&stored) {
-            let _ = std::fs::write(path, s);
+            let _ = crate::config::atomic_write(path, s.as_bytes());
         }
     }
 

@@ -8,8 +8,53 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `bytes` to `path` atomically: a unique temp file in the same directory
+/// is written, synced and renamed over the target. A concurrent reader (for
+/// example a second chud window) sees either the old or the new complete file,
+/// never a half-written JSON document.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let mut last_err = None;
+    for _ in 0..16 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{}.tmp-{}-{}", name, std::process::id(), seq));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut f) => {
+                let res = f
+                    .write_all(bytes)
+                    .and_then(|_| f.sync_all())
+                    .and_then(|_| std::fs::rename(&tmp, path));
+                if res.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                return res;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not create temp file",
+        )
+    }))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -266,7 +311,7 @@ impl Config {
         if let Some(parent) = new.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(new, s).is_ok()
+        atomic_write(new, s.as_bytes()).is_ok()
     }
     fn migrate_legacy() {
         Self::migrate_cfg(&Self::legacy_path(), &Self::path());
@@ -348,7 +393,7 @@ impl Config {
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(Self::dir());
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(Self::path(), s);
+            let _ = atomic_write(&Self::path(), s.as_bytes());
         }
     }
     /// Should requests to this site go through the proxy?
@@ -372,6 +417,24 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_replaces_completely_and_leaves_no_temp() {
+        let base = std::env::temp_dir().join(format!("chud-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("config.json");
+        std::fs::write(&path, "old").unwrap();
+        atomic_write(&path, b"{\"full\":true}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"full\":true}");
+        let names: Vec<String> = std::fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["config.json".to_string()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn legacy_config_is_copied_once() {

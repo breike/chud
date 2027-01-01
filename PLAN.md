@@ -128,7 +128,9 @@ auto-detected by scanning `~/.mozilla/firefox` for `cookies.sqlite`, and
 `user_agent` from that profile's `compatibility.ini` (`LastVersion`/`Version`
 major). On a parse error the broken file is copied to
 `config.json.bak-<unix secs>` and the structured issue is surfaced in the status
-line (translated).
+line (translated). Saves go through `atomic_write` (unique temp file in the same
+directory, `sync_all`, `rename`), so a concurrently running second chud window
+never reads a half-written JSON file.
 
 ## 4. Model
 
@@ -173,7 +175,8 @@ vichan `…/res/{no}.html#q{post}`).
   skip expired, suffix-match the host) as non-persisted fallback entries; `Jar`
   stores received cookies (domain/path/expiry/Secure, Max-Age and Expires parsed),
   matches URLs, overwrites by name+domain+path and persists only site-received
-  cookies (`persist: true`). Never fails hard.
+  cookies (`persist: true`) with `atomic_write` (temp file + rename). Never
+  fails hard.
 * `net.rs`: `Cmd::{Boards,Catalog,Thread,Image,File,CaptchaStart,Post}` and
   `Ev::{Boards,Catalog,Thread,Image,FileProgress,FileReady,Captcha,Posted}`; a
   dispatcher thread re-reads `Config::load()` per command and spawns a thread per
