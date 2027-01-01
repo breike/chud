@@ -239,12 +239,24 @@ and never slices through a UTF-8 char boundary (Cyrillic text used to panic).
   `>>` badge and a one-line snippet; Enter opens a file in the viewer or a quoted
   post in the post modal), post modal (`PostModal`: meta, wrapped body with span
   colours and clickable `>>no` refs, thumbnails, and a selectable list of its own
-  files and quoted posts; a `>>no` pushes that post onto `path` so
-  `Esc`/`Backspace` steps back, `Q` closes, `y` copies the direct post link),
-  save-destination browser (`SaveModal`: folder list starting at `save_dir`, Enter
-  saves into the chosen folder), theme picker, font picker, language picker.
-  Modals are layered: a post modal opened from the picker keeps the picker
-  underneath, and the post-modal key/mouse branch is checked before the picker's.
+  files and quoted posts; `Enter`/`o`/`Space` calls `open_entries_picker`, i.e.
+  opens the post's attachment list like from the thread with the highlighted row
+  pre-selected, or opens the single entry directly; a `>>no` pushes that post onto
+  `path` so `Esc`/`Backspace` steps back, `Q` closes, `y` copies the direct post
+  link), save-destination browser (`SaveModal`: folder list starting at `save_dir`,
+  Enter saves into the chosen folder), theme picker, font picker, language picker.
+  At most one attach/post/viewer layer is active (`app.attach`, `app.post_modal`,
+  `app.viewer` are mutually exclusive); the layer underneath is suspended in
+  `app.modal_past: Vec<PastModal>` (`PastModal::{Attach,Post}`) by
+  `suspend_modal` and brought back by `restore_past` whenever the top layer closes
+  (`Esc`/`Q` in the picker or viewer, `post_modal_back` at path length 1, `Q` in
+  the post modal, an image load error). So thread → picker → post modal → its
+  picker → image preview unwinds one layer per `Esc` back to the thread, and each
+  layer keeps its selection. `open_entries_picker(app, post, start_idx,
+  from_modal)` is the shared entry point (thread: `start_idx = 0`, `from_modal =
+  false`; post modal: current `idx`, `from_modal = true`), and
+  `open_viewer_file(app, view_idx)` opens the thread-wide viewer list at one
+  file.
 * **Post body layout** (`BodyLayout` in main.rs) — post text is wrapped word by
   word into `BodyLine`/`BodySeg` runs carrying their `SegKind` (`Text`, `Quote`,
   `Link`, `Spoiler`, `PostRef`) from `Post.spans`; `draw_body` renders the runs

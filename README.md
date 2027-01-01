@@ -194,14 +194,20 @@ what was copied. A `>>no` reference inside a post body is drawn highlighted
 from the attachment picker together with the post's files — to show that post in
 a modal: its meta, wrapped body (quotes, links and `>>no` refs keep their colours),
 its thumbnails, and a list of its own files and quoted posts. `j`/`k` select an
-entry, `Enter`/`o`/`Space` (or a click) opens it — a file in the image viewer, a
-`>>no` follows that post further (the chain is kept, `Backspace`/`Esc` steps back
-to the referencing post and finally back to the picker/thread), `PgDn`/`PgUp`,
-`Home`/`Shift-G`, `Ctrl-D`/`Ctrl-U` and the wheel scroll long posts, `Q` closes
-the modal; `y` inside the modal copies a direct link to the post shown
-(`…/thread/123#p456` on 4chan, `…/res/123.html#456` on dvach,
-`…/res/123.html#q456` on vichan, `archived.moe/<board>/post/<no>/` for archived
-boards).
+entry; `Enter`/`o`/`Space` (or a click on the row) opens the post's attachment
+list — the same picker as from the thread (`Post files and replies`): the files
+with thumbnails and the `>>no` quoted posts of the shown post, with the
+highlighted entry pre-selected; a post with a single entry opens it directly
+(a file in the image viewer preview, a `>>no` follows that post). In the
+picker `Enter`/`o` or a click shows the chosen file in the image viewer (the
+preview) or follows the `>>no` into another post modal; `Esc` steps back
+through the whole chain one layer at a time — preview → picker → post modal →
+previous picker → thread (the chain of followed posts is kept too, `Backspace`
+pops one followed post). `PgDn`/`PgUp`, `Home`/`Shift-G`, `Ctrl-D`/`Ctrl-U` and
+the wheel scroll long posts, `Q` closes the modal; `y` inside the modal copies
+a direct link to the post shown (`…/thread/123#p456` on 4chan,
+`…/res/123.html#456` on dvach, `…/res/123.html#q456` on vichan,
+`archived.moe/<board>/post/<no>/` for archived boards).
 
 Image viewer: press `Enter` (or `i`) on a post with a file inside a thread — a
 full-window view opens over a dimmed translucent background with the image fitted
@@ -299,16 +305,22 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
   badge, `>>number` and the first line of the quoted post (or "post not found in
   this thread" when it is not loaded here); `j`/`k`, PgUp/PgDn, Home/Shift-G or the
   mouse wheel move the selection, `Enter`/`o` or a click opens the chosen file in
-  the viewer or the quoted post in the post modal, `Esc`/`q` cancels. A post with a
-  single file still opens the viewer directly, a single `>>no` opens the post modal.
+  the viewer preview or the quoted post in the post modal, `Esc`/`q` goes back to
+  the modal underneath (the post modal, when the picker was opened from it) or
+  closes it. A post with a single file still opens the viewer directly, a single
+  `>>no` opens the post modal. The same picker is used from the post modal
+  (`Enter` there), and modals stack: preview on top of picker on top of post
+  modal on top of the picker it came from, `Esc` unwinding one layer at a time.
 * **post modal** — shows a quoted post: meta line, wrapped body text with tinted
   greentext, accent links and highlighted/clickable `>>no` references, the post's
-  thumbnails, and below a list of its own files and quoted posts (`j`/`k` select,
-  `Enter`/`o`/`Space`/click opens, `y` copies a direct post link, `Esc`/`Backspace`
-  steps back along the followed chain or closes, `Q` closes, `PgDn`/`PgUp`/Home/
-  Shift-G/`Ctrl-D`/`Ctrl-U`/wheel scroll the body). The status message (e.g. the
-  copied link) is shown in the modal's own footer because the app footer is
-  dimmed under it.
+  thumbnails, and below a list of its own files and quoted posts (`j`/`k` select an
+  entry; `Enter`/`o`/`Space`/click opens the post's attachment list (the picker
+  above) with that entry selected — the same flow as from the thread, so a file
+  becomes an image preview and a `>>no` follows to another post; `y` copies a
+  direct post link, `Esc`/`Backspace` steps back along the followed chain or
+  restores the modal underneath, `Q` closes, `PgDn`/`PgUp`/Home/Shift-G/`Ctrl-D`/
+  `Ctrl-U`/wheel scroll the body). The status message (e.g. the copied link) is
+  shown in the modal's own footer because the app footer is dimmed under it.
 * **save-destination browser** — `Y` / `:save` in the viewer opens a modal list of
   folders starting at `save_dir`: the title shows the current path (`~` for the
   home prefix, long paths are cut from the left), the rows are `· this folder

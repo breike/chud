@@ -367,13 +367,13 @@ static TABLE: &[Row] = &[
         ],
     ),
     (
-        "Вложения и ответы поста  (j/k — выбор, Enter — открыть, Esc — отмена)",
+        "Вложения и ответы поста  (j/k — выбор, Enter — открыть, Esc — назад)",
         [
-            "Post files and replies  (j/k — select, Enter — open, Esc — cancel)",
-            "Dateien und Antworten des Beitrags  (j/k — wählen, Enter — öffnen, Esc — abbrechen)",
-            "Archivos y respuestas de la publicación  (j/k — elegir, Enter — abrir, Esc — cancelar)",
-            "Fichiers et réponses du message  (j/k — choisir, Entrée — ouvrir, Échap — annuler)",
-            "帖子文件与回复（j/k — 选择，Enter — 打开，Esc — 取消）",
+            "Post files and replies  (j/k — select, Enter — open, Esc — back)",
+            "Dateien und Antworten des Beitrags  (j/k — wählen, Enter — öffnen, Esc — zurück)",
+            "Archivos y respuestas de la publicación  (j/k — elegir, Enter — abrir, Esc — atrás)",
+            "Fichiers et réponses du message  (j/k — choisir, Entrée — ouvrir, Échap — retour)",
+            "帖子文件与回复（j/k — 选择，Enter — 打开，Esc — 返回）",
         ],
     ),
     (
@@ -891,13 +891,13 @@ static TABLE: &[Row] = &[
         ],
     ),
     (
-        "сайт → борды; борда → каталог; тред → открыть тред; в треде — вложения и ответы поста: файлы и ссылки >>no (при нескольких — список; ссылка открывает пост)",
+        "сайт → борды; борда → каталог; тред → открыть тред; в треде и модалке поста — вложения и ответы поста: файлы и ссылки >>no (при нескольких — список, при выборе — превью; ссылка открывает пост)",
         [
-            "site → boards; board → catalog; thread → open thread; in a thread — the post's files and >>no replies (several entries open a list; a >>no opens the post)",
-            "Seite → Boards; Board → Katalog; Thread → Thread öffnen; im Thread — Dateien und >>no-Antworten des Beitrags (mehrere Einträge öffnen eine Liste; ein >>no öffnet den Beitrag)",
-            "sitio → tableros; tablero → catálogo; hilo → abrir hilo; en un hilo — archivos y respuestas >>no de la publicación (varias entradas abren una lista; un >>no abre la publicación)",
-            "site → boards ; board → catalogue ; fil → ouvrir le fil ; dans un fil — fichiers et réponses >>no du message (plusieurs entrées ouvrent une liste ; un >>no ouvre le message)",
-            "站点 → 板块；板块 → 目录；串 → 打开串；串内 — 帖子的文件与 >>no 回复（多项时显示列表；>>no 打开该帖）",
+            "site → boards; board → catalog; thread → open thread; in a thread and the post modal — the post's files and >>no replies (several entries open a list; a selection shows the preview; a >>no opens the post)",
+            "Seite → Boards; Board → Katalog; Thread → Thread öffnen; im Thread und Beitragsfenster — Dateien und >>no-Antworten des Beitrags (mehrere Einträge öffnen eine Liste, eine Auswahl zeigt die Vorschau; ein >>no öffnet den Beitrag)",
+            "sitio → tableros; tablero → catálogo; hilo → abrir hilo; en un hilo y en la ventana del post — archivos y respuestas >>no de la publicación (varias entradas abren una lista, al elegir se muestra la vista previa; un >>no abre la publicación)",
+            "site → boards ; board → catalogue ; fil → ouvrir le fil ; dans un fil et la fenêtre du message — fichiers et réponses >>no du message (plusieurs entrées ouvrent une liste, une sélection affiche l'aperçu ; un >>no ouvre le message)",
+            "站点 → 板块；板块 → 目录；串 → 打开串；串内和帖子窗口中 — 帖子的文件与 >>no 回复（多项时显示列表，选中后显示预览；>>no 打开该帖）",
         ],
     ),
     (

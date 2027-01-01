@@ -374,6 +374,14 @@ enum Focus {
     Thread,
 }
 
+/// A modal layer suspended underneath the currently open one, so closing the
+/// top layer (Esc) brings the previous one back: e.g. post modal → its
+/// attachment picker → image preview, stepping back through the whole chain.
+enum PastModal {
+    Attach(AttachModal),
+    Post(PostModal),
+}
+
 struct App {
     cfg: Config,
     theme_idx: usize,
@@ -445,6 +453,8 @@ struct App {
     save_modal: Option<SaveModal>,
     /// SDL clipboard: `y` puts the thread/post link there as plain text
     clipboard: sdl3::clipboard::ClipboardUtil,
+    /// modal layers underneath the open one (attach picker / post modal)
+    modal_past: Vec<PastModal>,
     /// clickable `>>no` boxes of the thread body of the last drawn frame
     ref_hits: Vec<(f32, f32, f32, f32, u64)>,
     load_err: Option<String>,
@@ -717,6 +727,7 @@ impl App {
         self.list_scroll = 0.0;
         self.focus = Focus::List;
         self.pending_post = None;
+        self.modal_past.clear();
         self.request_boards();
     }
 
@@ -767,6 +778,7 @@ impl App {
         self.list_scroll = 0.0;
         self.thread_scroll = 0.0;
         self.focus = Focus::List;
+        self.modal_past.clear();
         self.request_catalog(&link.board);
         let target = if link.thread > 0 {
             link.thread
@@ -959,6 +971,7 @@ impl App {
                         if let Some(v) = &self.viewer {
                             if v.items.get(v.idx).map(|i| i.url.as_str()) == Some(url.as_str()) {
                                 self.viewer = None;
+                                restore_past(self);
                             }
                         }
                     }
@@ -2012,7 +2025,7 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ),
     (
         "Enter / o",
-        "сайт → борды; борда → каталог; тред → открыть тред; в треде — вложения и ответы поста: файлы и ссылки >>no (при нескольких — список; ссылка открывает пост)",
+        "сайт → борды; борда → каталог; тред → открыть тред; в треде и модалке поста — вложения и ответы поста: файлы и ссылки >>no (при нескольких — список, при выборе — превью; ссылка открывает пост)",
     ),
     (
         "i",
@@ -3759,7 +3772,7 @@ fn draw_attach_modal(
         &fonts.bold,
         tr(
             lang,
-            "Вложения и ответы поста  (j/k — выбор, Enter — открыть, Esc — отмена)",
+            "Вложения и ответы поста  (j/k — выбор, Enter — открыть, Esc — назад)",
         ),
         cx,
         py + 10.0,
@@ -4758,6 +4771,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
         post_modal: None,
         save_modal: None,
         clipboard: video.clipboard(),
+        modal_past: Vec::new(),
         ref_hits: Vec::new(),
         load_err: None,
         set_idx: 0,
@@ -4880,7 +4894,10 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                             Keycode::Escape | Keycode::H | Keycode::Backspace => {
                                 post_modal_back(&mut app)
                             }
-                            Keycode::Q => app.post_modal = None,
+                            Keycode::Q => {
+                                app.post_modal = None;
+                                restore_past(&mut app);
+                            }
                             Keycode::Return | Keycode::O | Keycode::Space => {
                                 open_post_modal_entry(&mut app)
                             }
@@ -4940,7 +4957,10 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                     if app.attach.is_some() {
                         let n = app.attach.as_ref().map(|a| a.items.len()).unwrap_or(0);
                         match k {
-                            Keycode::Escape | Keycode::Q | Keycode::H => app.attach = None,
+                            Keycode::Escape | Keycode::Q | Keycode::H => {
+                                app.attach = None;
+                                restore_past(&mut app);
+                            }
                             Keycode::Return | Keycode::O => {
                                 if let Some(i) = app.attach.as_ref().map(|a| a.idx) {
                                     open_attachment(&mut app, i);
@@ -5057,6 +5077,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                             Keycode::Escape | Keycode::Q | Keycode::H => {
                                 stop_mpv(&mut app);
                                 app.viewer = None;
+                                restore_past(&mut app);
                             }
                             Keycode::Return | Keycode::O => {
                                 if cur_video {
@@ -5065,6 +5086,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                                 }
                                 stop_mpv(&mut app);
                                 app.viewer = None;
+                                restore_past(&mut app);
                             }
                             Keycode::Space => {
                                 if cur_video {
@@ -5325,6 +5347,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                             app.thread = None;
                             app.tv = None;
                             app.list_scroll = 0.0;
+                            app.modal_past.clear();
                             app.sites_view = true;
                             app.site_idx = app
                                 .site_names
@@ -5902,8 +5925,87 @@ fn post_entries(app: &App, post: &Post) -> Vec<AttachItem> {
     items
 }
 
-/// Open a post's attachments: one entry opens at once, several show the
-/// attachment picker (files with thumbnails, then `>>no` quoted posts).
+/// Suspend the currently open attach/post layer so the next layer can be put
+/// on top of it; `restore_past` brings it back when that layer closes.
+fn suspend_modal(app: &mut App) {
+    if let Some(a) = app.attach.take() {
+        app.modal_past.push(PastModal::Attach(a));
+    }
+    if let Some(m) = app.post_modal.take() {
+        app.modal_past.push(PastModal::Post(m));
+    }
+}
+
+/// Restore the layer underneath after the top one closed.
+fn restore_past(app: &mut App) {
+    match app.modal_past.pop() {
+        Some(PastModal::Attach(a)) => app.attach = Some(a),
+        Some(PastModal::Post(m)) => app.post_modal = Some(m),
+        None => {}
+    }
+}
+
+/// Show one file of the thread-wide viewer list in the image viewer (preview),
+/// keeping the modal layer underneath so Esc returns to it.
+fn open_viewer_file(app: &mut App, view_idx: usize) {
+    let items = viewer_items(app);
+    if view_idx >= items.len() {
+        return;
+    }
+    app.viewer = Some(Viewer {
+        items,
+        idx: view_idx,
+    });
+    activate_viewer(app);
+}
+
+/// Show the attachment picker for one post (files with thumbnails, then `>>no`
+/// quoted posts) with row `start_idx` selected; a single entry is opened at
+/// once. Used from the thread (`start_idx == 0`) and from the post modal.
+fn open_entries_picker(app: &mut App, post: &Post, start_idx: usize, from_modal: bool) {
+    let entries = post_entries(app, post);
+    if entries.is_empty() {
+        app.status = tr(app.lang, "в этом посте нет вложений и ссылок").into();
+        return;
+    }
+    if entries.len() == 1 {
+        match entries[0].target.clone() {
+            AttachTarget::File { view_idx } => {
+                if from_modal {
+                    suspend_modal(app);
+                }
+                open_viewer_file(app, view_idx);
+            }
+            AttachTarget::Post { no } => {
+                if from_modal {
+                    post_modal_follow(app, no);
+                } else {
+                    open_post_modal(app, no);
+                }
+            }
+        }
+        return;
+    }
+    if from_modal {
+        suspend_modal(app);
+    }
+    for it in &entries {
+        if !it.thumb.is_empty() {
+            app.request_image(&it.thumb);
+        }
+    }
+    let idx = start_idx.min(entries.len() - 1);
+    app.attach = Some(AttachModal {
+        items: entries,
+        idx,
+        scroll: 0.0,
+        last: usize::MAX,
+        hits: Vec::new(),
+    });
+}
+
+/// Open a post's files and quoted posts from the thread view: one entry opens
+/// at once, several show the attachment picker.
 fn open_post_attachments(app: &mut App) {
     if app.focus != Focus::Thread {
         app.status = tr(
@@ -5917,34 +6019,11 @@ fn open_post_attachments(app: &mut App) {
         Some(p) => p.clone(),
         None => return,
     };
-    let entries = post_entries(app, &post);
-    if entries.is_empty() {
-        app.status = tr(app.lang, "в этом посте нет вложений и ссылок").into();
-        return;
-    }
-    if entries.len() == 1 {
-        match entries[0].target {
-            AttachTarget::File { .. } => open_image(app),
-            AttachTarget::Post { no } => open_post_modal(app, no),
-        }
-        return;
-    }
-    for it in &entries {
-        if !it.thumb.is_empty() {
-            app.request_image(&it.thumb);
-        }
-    }
-    app.attach = Some(AttachModal {
-        items: entries,
-        idx: 0,
-        scroll: 0.0,
-        last: usize::MAX,
-        hits: Vec::new(),
-    });
+    open_entries_picker(app, &post, 0, false);
 }
 
 /// Open the chosen attachment (from the picker): a file in the image viewer,
-/// a `>>no` reference in the post modal.
+/// a `>>no` reference in the post modal. The picker stays suspended underneath.
 fn open_attachment(app: &mut App, idx: usize) {
     let target = match app.attach.as_ref().and_then(|a| a.items.get(idx)) {
         Some(it) => it.target.clone(),
@@ -5952,18 +6031,13 @@ fn open_attachment(app: &mut App, idx: usize) {
     };
     match target {
         AttachTarget::File { view_idx } => {
-            app.attach = None;
-            let items = viewer_items(app);
-            if view_idx >= items.len() {
-                return;
-            }
-            app.viewer = Some(Viewer {
-                items,
-                idx: view_idx,
-            });
-            activate_viewer(app);
+            suspend_modal(app);
+            open_viewer_file(app, view_idx);
         }
-        AttachTarget::Post { no } => open_post_modal(app, no),
+        AttachTarget::Post { no } => {
+            suspend_modal(app);
+            open_post_modal(app, no);
+        }
     }
 }
 
@@ -6024,13 +6098,19 @@ fn post_modal_back(app: &mut App) {
         if m.path.len() > 1 {
             m.path.pop();
             m.reset_view();
-        } else {
-            app.post_modal = None;
+            return;
         }
+    }
+    if app.post_modal.is_some() {
+        app.post_modal = None;
+        restore_past(app);
     }
 }
 
-/// Open the highlighted entry (file or quoted post) of the post modal.
+/// Enter in the post modal: show the post's attachment list (files and
+/// `>>no` replies, the same picker as from the thread) with the highlighted
+/// entry pre-selected, keeping the post modal underneath; a post with a
+/// single entry opens it at once.
 fn open_post_modal_entry(app: &mut App) {
     let (no, idx) = match app.post_modal.as_ref() {
         Some(m) => (m.cur(), m.idx),
@@ -6040,23 +6120,7 @@ fn open_post_modal_entry(app: &mut App) {
         Some(p) => p,
         None => return,
     };
-    let entries = post_entries(app, &post);
-    match entries.get(idx).map(|it| it.target.clone()) {
-        Some(AttachTarget::File { view_idx }) => {
-            app.post_modal = None;
-            app.attach = None;
-            let items = viewer_items(app);
-            if view_idx < items.len() {
-                app.viewer = Some(Viewer {
-                    items,
-                    idx: view_idx,
-                });
-                activate_viewer(app);
-            }
-        }
-        Some(AttachTarget::Post { no: next }) => post_modal_follow(app, next),
-        None => {}
-    }
+    open_entries_picker(app, &post, idx, true);
 }
 
 /// Link to the open thread, or to the thread selected in the catalog.
@@ -6110,47 +6174,6 @@ fn copy_post_modal_link(app: &mut App) {
     }
 }
 
-fn open_image(app: &mut App) {
-    if app.focus != Focus::Thread {
-        app.status = tr(
-            app.lang,
-            "картинки открываются в треде: откройте тред и нажмите Enter на посте",
-        )
-        .into();
-        return;
-    }
-    let sel = {
-        let th = match &app.thread {
-            Some(t) => t,
-            None => return,
-        };
-        let mut sel: Option<usize> = None;
-        let mut count = 0usize;
-        for (pi, p) in th.posts.iter().enumerate() {
-            for f in &p.files {
-                if post_file_url(f).is_empty() {
-                    continue;
-                }
-                if pi == app.post_idx && sel.is_none() {
-                    sel = Some(count);
-                }
-                count += 1;
-            }
-        }
-        sel
-    };
-    let items = viewer_items(app);
-    let sel = match sel {
-        Some(s) if s < items.len() => s,
-        _ => {
-            app.status = tr(app.lang, "в этом посте нет картинок").into();
-            return;
-        }
-    };
-    app.viewer = Some(Viewer { items, idx: sel });
-    activate_viewer(app);
-}
-
 fn open_selected(app: &mut App) {
     match app.focus {
         Focus::List => {
@@ -6195,6 +6218,7 @@ fn go_back(app: &mut App) {
                 app.tv = None;
                 app.cat_idx = 0;
                 app.list_scroll = 0.0;
+                app.modal_past.clear();
             } else if !app.sites_view {
                 app.sites_view = true;
                 app.list_scroll = 0.0;
