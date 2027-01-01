@@ -1,11 +1,11 @@
 # chud
 
 <p align="center">
-  <img src="docs/themes.gif" alt="A narrow chud window showing a random 4chan /a/ thread in all 49 built-in colour themes" width="460">
+  <img src="docs/themes.gif" alt="A narrow chud window showing the 2027 Happy New Year thread on 4chan /a/ in all 49 built-in colour themes" width="460">
 </p>
 
 <p align="center">
-  <sub>all 49 built-in colour themes in a narrow (single-pane) 4chan /a/ thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
+  <sub>all 49 built-in colour themes in a narrow (single-pane) 4chan /a/ thread — the 2027 Happy New Year thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
 </p>
 
 Imageboard reader in Rust + SDL3: 4chan, dvach (makaba) and vichan instances
