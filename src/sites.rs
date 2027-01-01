@@ -1002,7 +1002,9 @@ fn is_chan4_host(host: &str) -> bool {
 }
 
 fn is_dvach_host(host: &str) -> bool {
-    host == "2ch.hk" || host == "2ch.su" || host.ends_with(".2ch.hk") || host.ends_with(".2ch.su")
+    ["2ch.su", "2ch.org"]
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 fn pick_site<F>(cfg: &Config, preferred: &str, pred: F) -> Option<String>
@@ -1021,7 +1023,7 @@ where
 }
 
 /// Split an input link into (host, path segments, fragment). Accepts links with
-/// or without a scheme (`https://2ch.hk/b/res/1.html`, `2ch.hk/b/res/1.html`).
+/// or without a scheme (`https://2ch.su/b/res/1.html`, `2ch.su/b/res/1.html`).
 fn split_link(raw: &str) -> Option<(String, Vec<String>, Option<String>)> {
     let mut s = raw.trim();
     if s.is_empty() {
@@ -1079,7 +1081,7 @@ fn valid_board(b: &str) -> bool {
 /// Parse a thread/post link into the site, board, thread and (optional) post it
 /// points at. Understands the links `y` copies plus their web variants:
 /// `boards.4chan.org/{b}/thread/{n}[#p{p}]`, `{archive}/{b}/thread/{n}/`,
-/// `{archive}/{b}/post/{p}/`, `2ch.hk/{b}/res/{n}.html[#{p}]`,
+/// `{archive}/{b}/post/{p}/`, `2ch.su/{b}/res/{n}.html[#{p}]` (also `2ch.org`),
 /// `{base}/{b}/res/{n}.html[#q{p}]` and `{base}/{b}/thread/{n}.html`.
 pub fn parse_link(cfg: &Config, raw: &str) -> Option<ThreadLink> {
     let (host, segs, frag) = split_link(raw)?;
@@ -1203,7 +1205,7 @@ mod tests {
             {"num":2,"comment":"&gt;&gt;1","timestamp":1700000100}
         ]}]}"#;
         let cfg = SiteCfg {
-            base: "https://2ch.hk".into(),
+            base: "https://2ch.su".into(),
             cdn: None,
             kind: "dvach".into(),
             need_cookie: false,
@@ -1216,10 +1218,10 @@ mod tests {
         let p0 = Dvach::post(&posts[0], &cfg.base, true);
         assert_eq!(p0.no, 1);
         assert_eq!(p0.text, "op\ntext");
-        assert_eq!(p0.files[0].src, "https://2ch.hk/b/src/1/a.png");
+        assert_eq!(p0.files[0].src, "https://2ch.su/b/src/1/a.png");
         assert_eq!(
             p0.files[0].thumb.as_deref(),
-            Some("https://2ch.hk/b/thumb/1/as.jpg")
+            Some("https://2ch.su/b/thumb/1/as.jpg")
         );
         let p1 = Dvach::post(&posts[1], &cfg.base, false);
         assert_eq!(p1.refs, vec![1]);
@@ -1348,17 +1350,17 @@ mod tests {
             "https://archived.moe/gif/post/204/"
         );
         let dvach = SiteCfg {
-            base: "https://2ch.hk".into(),
+            base: "https://2ch.su".into(),
             kind: "dvach".into(),
             ..Default::default()
         };
         assert_eq!(
             super::thread_url(&dvach, "b", 339542352, false),
-            "https://2ch.hk/b/res/339542352.html"
+            "https://2ch.su/b/res/339542352.html"
         );
         assert_eq!(
             super::post_url(&dvach, "b", 339542352, 339543928, false),
-            "https://2ch.hk/b/res/339542352.html#339543928"
+            "https://2ch.su/b/res/339542352.html#339543928"
         );
         let vichan = SiteCfg {
             base: "https://leftypol.org".into(),
@@ -1378,17 +1380,23 @@ mod tests {
     #[test]
     fn links_open_threads_and_posts() {
         let cfg = Config::default();
-        let l = parse_link(&cfg, "https://2ch.hk/b/res/339543934.html").unwrap();
+        let l = parse_link(&cfg, "https://2ch.su/b/res/339543934.html").unwrap();
         assert_eq!(l.site, "dvach");
         assert_eq!(l.board, "b");
         assert_eq!(l.thread, 339543934);
         assert_eq!(l.post, None);
 
-        let l = parse_link(&cfg, "https://2ch.hk/b/res/339543934.html#339544043").unwrap();
+        let l = parse_link(&cfg, "https://2ch.su/b/res/339543934.html#339544043").unwrap();
         assert_eq!((l.thread, l.post), (339543934, Some(339544043)));
 
-        let l = parse_link(&cfg, "2ch.hk/b/res/339543934.html").unwrap();
+        let l = parse_link(&cfg, "2ch.su/b/res/339543934.html").unwrap();
         assert_eq!((l.site.as_str(), l.thread), ("dvach", 339543934));
+
+        let l = parse_link(&cfg, "https://2ch.org/b/res/339543934.html#339544043").unwrap();
+        assert_eq!(
+            (l.site.as_str(), l.thread, l.post),
+            ("dvach", 339543934, Some(339544043))
+        );
 
         let l = parse_link(&cfg, "https://boards.4chan.org/a/thread/6288927").unwrap();
         assert_eq!(l.site, "4chan");
@@ -1421,7 +1429,7 @@ mod tests {
 
         assert!(parse_link(&cfg, "https://example.com/a/thread/1").is_none());
         assert!(parse_link(&cfg, "not a link").is_none());
-        assert!(parse_link(&cfg, "https://2ch.hk/b/").is_none());
+        assert!(parse_link(&cfg, "https://2ch.su/b/").is_none());
     }
 
     #[test]

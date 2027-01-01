@@ -75,7 +75,7 @@ chud --fetch <site> <board> <no>   # thread
 ### Open a thread from a link
 
 ```sh
-chud https://2ch.hk/b/res/339530409.html
+chud https://2ch.su/b/res/339530409.html
 chud 'https://boards.4chan.org/a/thread/293154750#p293155000'
 chud https://archived.moe/gif/thread/31626732/
 ```
@@ -86,9 +86,9 @@ the board catalog is loaded for the list pane and the thread is opened with its
 post selected and scrolled into view when the link carries a post anchor.
 Understood links are the ones `y` copies, plus their web variants:
 
-* dvach — `https://2ch.hk/<board>/res/<thread>.html[#<post>]`
+* dvach — `https://2ch.su/<board>/res/<thread>.html[#<post>]` or the `2ch.org` mirror
 * 4chan — `https://boards.4chan.org/<board>/thread/<thread>[#p<post>]`
-  (also `boards.4channel.org`, `4chan.org`, scheme-less `2ch.hk/...`)
+  (also `boards.4channel.org`, `4chan.org`, scheme-less `2ch.su/...`)
 * vichan (lainchan, leftypol, endchan, kohlchan) —
   `https://<host>/<board>/res/<thread>.html[#q<post>]`
 * the 4chan archive fallback — `https://archived.moe/<board>/thread/<thread>/`
@@ -187,7 +187,7 @@ needs an adapter in `src/sites.rs`.
 
 Link copying and quoted posts: inside a thread (or with a thread selected in the
 catalog) `y` puts its web link into the clipboard — `https://boards.4chan.org/a/thread/…`,
-`https://2ch.hk/b/res/….html` or `https://<vichan>/<board>/res/….html` (threads
+`https://2ch.su/b/res/….html` or `https://<vichan>/<board>/res/….html` (threads
 opened from the archive fallback link to `archived.moe`); the status line shows
 what was copied. A `>>no` reference inside a post body is drawn highlighted
 (accent colour, tinted background and underline) and can be clicked — or opened
@@ -345,7 +345,7 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
   The archive usually keeps only previews (`media_link` is null, the remote link
   redirects to the dead 4chan CDN), so archived posts show their thumbnails as
   images; `greentext` links are parsed as quotes with post refs.
-* **dvach** — `2ch.hk` directly; files redirect to `2ch.su` (redirects are followed).
+* **dvach** — `2ch.su` (also `2ch.org`) directly; files redirect to `2ch.su` (redirects are followed).
 * **lainchan** — `vichan_a`, inline files (`tim`/`ext`), thumbs
   `/{board}/thumb/{tim}.png`.
 * **leftypol** — `vichan_a`, files in `files[]` with ready `file_path`/`thumb_path`

@@ -178,8 +178,8 @@ impl Default for Config {
         c4.boards_url = Some("https://a.4cdn.org/boards.json".into());
         c4.archive_base = Some("https://archived.moe".into());
         sites.insert("4chan".into(), c4);
-        let mut dv = site("https://2ch.hk", "dvach");
-        dv.boards_url = Some("https://2ch.hk/api/mobile/v2/boards".into());
+        let mut dv = site("https://2ch.su", "dvach");
+        dv.boards_url = Some("https://2ch.su/api/mobile/v2/boards".into());
         sites.insert("dvach".into(), dv);
         let mut lain = site("https://lainchan.org", "vichan_a");
         lain.boards_url = Some("https://lainchan.org/".into());
@@ -306,6 +306,33 @@ impl Config {
         for scfg in self.sites.values_mut() {
             if scfg.kind == "chan4" && scfg.archive_base.is_none() {
                 scfg.archive_base = Some("https://archived.moe".into());
+            }
+            // dvach lives on 2ch.su / 2ch.org; rewrite any other (legacy) host.
+            if scfg.kind == "dvach" {
+                let host = scfg
+                    .base
+                    .split("://")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let ok = |h: &str| {
+                    h == "2ch.su"
+                        || h.ends_with(".2ch.su")
+                        || h == "2ch.org"
+                        || h.ends_with(".2ch.org")
+                };
+                if !ok(&host) {
+                    let old = host.clone();
+                    scfg.base = "https://2ch.su".into();
+                    if let Some(bu) = &scfg.boards_url {
+                        if !old.is_empty() && bu.contains(&old) {
+                            scfg.boards_url = Some(bu.replace(&old, "2ch.su"));
+                        }
+                    }
+                }
             }
         }
     }

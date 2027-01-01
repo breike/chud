@@ -34,12 +34,12 @@ Site endpoints (verified live from this machine):
   File fields sit inline in the post (`tim`, `ext`, `filename`, `fsize`, `w`, `h`,
   `tn_w`, `tn_h`, `md5`); thumb `https://i.4cdn.org/{board}/{tim}s.jpg`,
   src `https://i.4cdn.org/{board}/{tim}{ext}`.
-* **dvach (makaba)** — `2ch.hk` directly; `/api/mobile/v2/boards`,
+* **dvach (makaba)** — `2ch.su` (or `2ch.org`) directly; `/api/mobile/v2/boards`,
   `/{board}/catalog.json` (`threads[]`), `/{board}/index.json`,
   `/{board}/res/{no}.json` (`threads[0].posts[]`). Files:
   `files[{name,path,thumbnail,size,type,width,height,md5,duration}]` with relative
-  `path`/`thumbnail` (`/b/src/...`); media answers 301 to `2ch.su` (redirects are
-  followed). `comment` is HTML. `date` is a display string, `timestamp` is unix.
+  `path`/`thumbnail` (`/b/src/...`); media may redirect between mirrors (redirects
+  are followed). `comment` is HTML. `date` is a display string, `timestamp` is unix.
 * **vichan A (lainchan)** — `/{board}/catalog.json` (pages `{page,threads[]}`),
   `/{board}/res/{no}.json` (`{posts[]}`). Files inline (`tim`, `ext`, …) or a
   `files[]` array; thumb `/{board}/thumb/{tim}.png`,
@@ -102,7 +102,7 @@ at the pre-rename path `~/.config/chanreader/config.json` is copied over once):
   "player_cmd": "mpv",
   "sites": {
     "4chan":    {"base": "https://a.4cdn.org", "cdn": "https://i.4cdn.org", "kind": "chan4"},
-    "dvach":    {"base": "https://2ch.hk", "kind": "dvach", "boards_url": "/api/mobile/v2/boards"},
+    "dvach":    {"base": "https://2ch.su", "kind": "dvach", "boards_url": "/api/mobile/v2/boards"},
     "lainchan": {"base": "https://lainchan.org", "kind": "vichan_a"},
     "leftypol": {"base": "https://leftypol.org", "kind": "vichan_a", "need_proxy": true, "need_cookie": true},
     "endchan":  {"base": "https://endchan.org", "kind": "vichan_b", "need_proxy": true},
@@ -171,7 +171,7 @@ vichan `…/res/{no}.html#q{post}`).
 `{site, board, thread, post}` using the configured sites: the host is matched
 against each site's `base`/`cdn` host, then against the site's `archive_base`
 (archive links), then against built-in aliases (`boards.4chan.org` /
-`boards.4channel.org` / `*.4cdn.org` → a `chan4` site; `2ch.hk` / `2ch.su` → a
+`boards.4channel.org` / `*.4cdn.org` → a `chan4` site; `2ch.su` / `2ch.org` → a
 `dvach` site; `archived.moe` → the `chan4` site). Path patterns:
 `/{board}/thread/{n}`, `/{board}/res/{n}.html` and, on an archive host,
 `/{board}/post/{p}/`. The fragment (`#123`, `#q123`, `#p123`) is the post
@@ -202,7 +202,7 @@ to minutes.
 | adapter | catalog | thread | files |
 |---|---|---|---|
 | `chan4` | array of pages → `threads[]` | `{posts:[]}`, OP `resto=0` | inline fields → `i.4cdn.org` |
-| `dvach` | `{threads:[]}` | `{threads:[{posts:[]}]}` | `files[]` → `2ch.hk` + `path`/`thumbnail` |
+| `dvach` | `{threads:[]}` | `{threads:[{posts:[]}]}` | `files[]` → site base (`2ch.su`/`2ch.org`) + `path`/`thumbnail` |
 | `vichan_a` | array of pages → `threads[]` | `{posts:[]}` | inline `tim`→`thumb/{tim}.png`/`src/{tim}{ext}`; else `files[]` with `file_path`/`thumb_path` |
 | `vichan_b` | flat array with `threadId` | `{posts:[{postId,message,creation,files[]}]}` | `files[]` → `base + path` / `base + thumb` |
 
@@ -411,7 +411,7 @@ table. Scripts the UI font lacks (Chinese) fall back to a fontconfig match
   `--fetch endchan pol` → 160; `--fetch kohlchan int` → 300.
 * `--fetch leftypol games 49358`, `--fetch 4chan b 958366613` — threads with files.
 * GUI under Xvfb: sites → boards (158) → catalog /b/ (212) → thread with highlight
-  and loaded thumbnails (through the 2ch.hk→2ch.su redirect).
+  and loaded thumbnails (through mirror redirects if any).
 * Theme picker (49 palettes, live preview, swatches), font picker (14 system
   monospace families + samples, live reload), language picker (6 languages with flag
   emoji rendered from the system colour emoji font, live
