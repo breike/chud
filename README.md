@@ -7,6 +7,14 @@ Vim-style controls, adaptive layout (one or two panes), colour palettes,
 configurable SOCKS/HTTP proxy, cookie import from a Firefox profile,
 a font picker driven by fontconfig, and a UI translated into six languages.
 
+<p align="center">
+  <img src="docs/themes.gif" alt="A wide chud window showing the 2027 Happy New Year thread on 4chan /a/ in all 49 built-in colour themes">
+</p>
+
+<p align="center">
+  <sub>all 49 built-in colour themes in a wide 4chan /a/ thread — the 2027 Happy New Year thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
+</p>
+
 | Site | Adapter / base | Boards, catalog and thread | Images | Posting | Access |
 | --- | --- | --- | --- | --- | --- |
 | **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | proxy required; Firefox `cf_clearance` for the archive |
@@ -15,14 +23,6 @@ a font picker driven by fontconfig, and a UI translated into six languages.
 | **leftypol** | `vichan_a`, `leftypol.org` | read (`files[]`) | read (webp) | no (read-only) | proxy + Firefox UA and `cf_clearance` cookie |
 | **endchan** | `vichan_b`, `endchan.org` | read | read | no (read-only) | proxy (usually Tor) |
 | **kohlchan** | `vichan_b`, `kohlchan.net` | read | read | no (read-only) | proxy (usually Tor) |
-
-<p align="center">
-  <img src="docs/themes.gif" alt="A narrow chud window showing the 2027 Happy New Year thread on 4chan /a/ in all 49 built-in colour themes" width="460">
-</p>
-
-<p align="center">
-  <sub>all 49 built-in colour themes in a narrow (single-pane) 4chan /a/ thread — the 2027 Happy New Year thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
-</p>
 
 ## Requirements
 
