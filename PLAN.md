@@ -47,7 +47,9 @@ Site endpoints (verified live from this machine):
   `extra_files`; thumbs `/{board}/thumb/{tim}.png`,
   src `/{board}/src/{tim}{ext}`. Board codes may be Greek (`λ`, `Δ`, `Ω`), so
   board path segments are percent-encoded when building catalog/thread/image
-  URLs (`enc_board`, preserving already-encoded CLI link segments).
+  URLs (`enc_board`, preserving already-encoded CLI link segments). The
+  `/test/` board exists but is not linked from the front page, so it is added
+  to the lainchan board list by hand (`with_lainchan_test`).
 * **vichan A+ (leftypol)** — same JSON, but files come in `files[]` with ready
   `file_path` / `thumb_path` (webp) and `extra_files`; **needs `cf_clearance` from
   Firefox + the Firefox UA + the Tor proxy** (otherwise a Cloudflare 403 challenge).

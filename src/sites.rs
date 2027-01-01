@@ -673,6 +673,19 @@ fn enc_board(code: &str) -> String {
     out
 }
 
+/// lainchan has a /test/ board that the front page does not link; add it to
+/// the scraped board list like the dvach mobile API workaround.
+fn with_lainchan_test(mut out: Vec<Board>, cfg: &SiteCfg) -> Vec<Board> {
+    if cfg.base.to_ascii_lowercase().contains("lainchan") && !out.iter().any(|b| b.uri == "test") {
+        out.push(Board {
+            uri: "test".into(),
+            title: "test".into(),
+            category: String::new(),
+        });
+    }
+    out
+}
+
 struct VichanA;
 
 impl VichanA {
@@ -760,14 +773,15 @@ impl Site for VichanA {
             .clone()
             .unwrap_or_else(|| format!("{}/", cfg.base.trim_end_matches('/')));
         let html = http.get_text(&url)?;
-        Ok(parse_boards(&html)
+        let boards = parse_boards(&html)
             .into_iter()
             .map(|(uri, title)| Board {
                 uri,
                 title,
                 category: String::new(),
             })
-            .collect())
+            .collect();
+        Ok(with_lainchan_test(boards, cfg))
     }
 
     fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
@@ -880,14 +894,15 @@ impl Site for VichanB {
             .clone()
             .unwrap_or_else(|| format!("{}/", cfg.base.trim_end_matches('/')));
         let html = http.get_text(&url)?;
-        Ok(parse_boards(&html)
+        let boards = parse_boards(&html)
             .into_iter()
             .map(|(uri, title)| Board {
                 uri,
                 title,
                 category: String::new(),
             })
-            .collect())
+            .collect();
+        Ok(with_lainchan_test(boards, cfg))
     }
 
     fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
@@ -1304,6 +1319,31 @@ mod tests {
             Some("https://leftypol.org/games/thumb/1-0.webp")
         );
         assert!(p.text.contains(">quote"));
+    }
+
+    #[test]
+    fn lainchan_boards_include_test_board() {
+        let cfg = SiteCfg {
+            base: "https://lainchan.org".into(),
+            cdn: None,
+            kind: "vichan_a".into(),
+            need_cookie: false,
+            need_proxy: false,
+            boards_url: None,
+            archive_base: None,
+        };
+        let boards = with_lainchan_test(Vec::new(), &cfg);
+        assert_eq!(boards.len(), 1);
+        assert_eq!(boards[0].uri, "test");
+        // a list that already has /test/ is not duplicated
+        let boards = with_lainchan_test(boards, &cfg);
+        assert_eq!(boards.len(), 1);
+        // leftypol (or any other vichan) gets nothing added
+        let other = SiteCfg {
+            base: "https://leftypol.org".into(),
+            ..cfg
+        };
+        assert!(with_lainchan_test(Vec::new(), &other).is_empty());
     }
 
     #[test]
