@@ -15,6 +15,8 @@ a font picker driven by fontconfig, and a UI translated into six languages.
   <sub>all 49 built-in colour themes in a wide 4chan /a/ thread — the 2027 Happy New Year thread — <code>T</code> / <code>Shift-T</code> cycle them, 1 s per frame</sub>
 </p>
 
+## Sites
+
 | Site | Adapter / base | Boards, catalog and thread | Images | Posting | Access |
 | --- | --- | --- | --- | --- | --- |
 | **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | Firefox profile cookies to pass Cloudflare for the archive |
