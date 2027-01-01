@@ -76,6 +76,8 @@ chud/
                    + FoolFuuka archive fallback (archived.moe) for closed boards
     htmltext.rs  — comment HTML → flat text + ranges (links, quotes, spoilers)
     net.rs       — background worker: request queue (boards/catalog/thread/image) → events
+  docs/
+    themes.gif   — README recording: one thread in all 49 colour themes, 1 s per frame
 ```
 
 ## 3. Config
