@@ -17,10 +17,10 @@ a font picker driven by fontconfig, and a UI translated into six languages.
 
 | Site | Adapter / base | Boards, catalog and thread | Images | Posting | Access |
 | --- | --- | --- | --- | --- | --- |
-| **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | Firefox `cf_clearance` for the archive |
+| **4chan** | `chan4`, `a.4cdn.org` | read; closed boards fall back to `archived.moe` | live images (`i.4cdn.org`); archive gives thumbnails/previews | no (read-only) | Firefox profile cookies to pass Cloudflare for the archive |
 | **dvach** | `dvach`, `2ch.su` (also `2ch.org`) | read; `/test/` added to the board list | read | **yes**: replies and new threads, multiple files | posting cookies kept in `~/.config/chud/cookies.json` |
 | **lainchan** | `vichan_a`, `lainchan.org` | read; Greek board codes (`/λ/`, `/Δ/`, `/Ω/`), `extra_files`, `/test/` added | read | **yes**: replies and new threads, up to 3 files | — |
-| **leftypol** | `vichan_a`, `leftypol.org` | read (`files[]`) | read (webp) | no (read-only) | Firefox UA and `cf_clearance` cookie |
+| **leftypol** | `vichan_a`, `leftypol.org` | read (`files[]`) | read (webp) | no (read-only) | Firefox profile cookies and UA to pass Cloudflare |
 | **endchan** | `vichan_b`, `endchan.org` | read | read | no (read-only) | — |
 | **kohlchan** | `vichan_b`, `kohlchan.net` | read | read | no (read-only) | — |
 
