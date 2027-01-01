@@ -3564,6 +3564,7 @@ fn draw_thread(
     app.ref_hits.clear();
 
     app.texts.begin();
+    let mut want_thumbs: Vec<String> = Vec::new();
     for i in 0..tv.slots.len() {
         let py = y0 - scroll + tv.ys[i];
         let ph = tv.hs[i];
@@ -3611,6 +3612,13 @@ fn draw_thread(
         let iy = py + head_off + tv.slots[i].body_h + 6.0;
         for (f, (dx, dy, cw, ch)) in p.files.iter().zip(cells.iter()) {
             let url = f.thumb.clone().unwrap_or_else(|| f.src.clone());
+            if !url.is_empty()
+                && !app.images.contains_key(&url)
+                && !app.pending.contains(&url)
+                && !want_thumbs.contains(&url)
+            {
+                want_thumbs.push(url.clone());
+            }
             let rx = x + 12.0 + dx;
             let ry = iy + dy;
             match app.images.get(&url) {
@@ -3633,6 +3641,9 @@ fn draw_thread(
                 }
             }
         }
+    }
+    for url in want_thumbs {
+        app.request_image(&url);
     }
 }
 

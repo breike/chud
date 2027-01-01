@@ -43,8 +43,11 @@ Site endpoints (verified live from this machine):
   are followed). `comment` is HTML. `date` is a display string, `timestamp` is unix.
 * **vichan A (lainchan)** — `/{board}/catalog.json` (pages `{page,threads[]}`),
   `/{board}/res/{no}.json` (`{posts[]}`). Files inline (`tim`, `ext`, …) or a
-  `files[]` array; thumb `/{board}/thumb/{tim}.png`,
-  src `/{board}/src/{tim}{ext}`.
+  `files[]` array; multi-file posts carry the first file inline and the rest in
+  `extra_files`; thumbs `/{board}/thumb/{tim}.png`,
+  src `/{board}/src/{tim}{ext}`. Board codes may be Greek (`λ`, `Δ`, `Ω`), so
+  board path segments are percent-encoded when building catalog/thread/image
+  URLs (`enc_board`, preserving already-encoded CLI link segments).
 * **vichan A+ (leftypol)** — same JSON, but files come in `files[]` with ready
   `file_path` / `thumb_path` (webp) and `extra_files`; **needs `cf_clearance` from
   Firefox + the Firefox UA + the Tor proxy** (otherwise a Cloudflare 403 challenge).
@@ -233,7 +236,7 @@ to minutes.
 |---|---|---|---|
 | `chan4` | array of pages → `threads[]` | `{posts:[]}`, OP `resto=0` | inline fields → `i.4cdn.org` |
 | `dvach` | `{threads:[]}` | `{threads:[{posts:[]}]}` | `files[]` → site base (`2ch.su`/`2ch.org`) + `path`/`thumbnail` |
-| `vichan_a` | array of pages → `threads[]` | `{posts:[]}` | inline `tim`→`thumb/{tim}.png`/`src/{tim}{ext}`; else `files[]` with `file_path`/`thumb_path` |
+| `vichan_a` | array of pages → `threads[]` | `{posts:[]}` | inline `tim`→`thumb/{tim}.png`/`src/{tim}{ext}` (+ `extra_files`); else `files[]` with `file_path`/`thumb_path` |
 | `vichan_b` | flat array with `threadId` | `{posts:[{postId,message,creation,files[]}]}` | `files[]` → `base + path` / `base + thumb` |
 
 ## 7. HTML → text (htmltext.rs)
@@ -259,7 +262,8 @@ and never slices through a UTF-8 char boundary (Cyrillic text used to panic).
   Firefox-cookie tags.
 * **Boards** — board list of the chosen site.
 * **Catalog** — thread list with the OP thumbnail, title, meta and a preview.
-* **Thread** — posts top to bottom; each post renders the thumbnails of all its
+* **Thread** — posts top to bottom; visible posts request missing thumbnails
+  lazily (so long threads are not capped by the initial prefetch); each post renders the thumbnails of all its
   files as a wrapped grid (cell 150 px high, aspect-based width, placeholders while
   loading).
 * **Settings** — form: site, theme, font, lang, proxy, proxy_all, proxy_sites,

@@ -169,7 +169,11 @@ impl Site for Chan4 {
     }
 
     fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
-        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let url = format!(
+            "{}/{}/catalog.json",
+            cfg.base.trim_end_matches('/'),
+            enc_board(board)
+        );
         let body = match http.get_text(&url) {
             Ok(t) => t,
             Err(e) => {
@@ -579,7 +583,11 @@ impl Site for Dvach {
     }
 
     fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
-        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let url = format!(
+            "{}/{}/catalog.json",
+            cfg.base.trim_end_matches('/'),
+            enc_board(board)
+        );
         let v = parse_json(&http.get_text(&url)?)?;
         let base = cfg.base.clone();
         let mut out = Vec::new();
@@ -636,6 +644,35 @@ impl Site for Dvach {
 
 // ---------- vichan A (lainchan, leftypol) ----------
 
+/// Percent-encode a board code for URL paths (lainchan uses Greek board codes).
+/// Already percent-encoded codes (from web links) are kept as they are.
+fn enc_board(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let mut out = String::with_capacity(bytes.len() + 8);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push((bytes[i + 1] as char).to_ascii_uppercase());
+            out.push((bytes[i + 2] as char).to_ascii_uppercase());
+            i += 3;
+            continue;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+        i += 1;
+    }
+    out
+}
+
 struct VichanA;
 
 impl VichanA {
@@ -662,9 +699,10 @@ impl VichanA {
         }
         let ext = s(v, "ext");
         let b = base.trim_end_matches('/');
+        let bc = enc_board(board);
         Some(FileRef {
-            src: format!("{}/{}/src/{}{}", b, board, tim, ext),
-            thumb: Some(format!("{}/{}/thumb/{}.png", b, board, tim)),
+            src: format!("{}/{}/src/{}{}", b, bc, tim, ext),
+            thumb: Some(format!("{}/{}/thumb/{}.png", b, bc, tim)),
             name: s(v, "filename"),
             size: n(v, "fsize"),
             w: n(v, "w") as u32,
@@ -683,16 +721,16 @@ impl VichanA {
                 }
             }
         }
+        if out.is_empty() {
+            if let Some(fr) = Self::file_from_fields(v, base, board) {
+                out.push(fr);
+            }
+        }
         if let Some(Value::Array(arr)) = v.get("extra_files") {
             for f in arr {
                 if let Some(fr) = Self::file_from_fields(f, base, board) {
                     out.push(fr);
                 }
-            }
-        }
-        if out.is_empty() {
-            if let Some(fr) = Self::file_from_fields(v, base, board) {
-                out.push(fr);
             }
         }
         out
@@ -733,7 +771,11 @@ impl Site for VichanA {
     }
 
     fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
-        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let url = format!(
+            "{}/{}/catalog.json",
+            cfg.base.trim_end_matches('/'),
+            enc_board(board)
+        );
         let v = parse_json(&http.get_text(&url)?)?;
         let mut out = Vec::new();
         if let Some(pages) = v.as_array() {
@@ -762,7 +804,7 @@ impl Site for VichanA {
         let url = format!(
             "{}/{}/res/{}.json",
             cfg.base.trim_end_matches('/'),
-            board,
+            enc_board(board),
             no
         );
         let v = parse_json(&http.get_text(&url)?)?;
@@ -849,7 +891,11 @@ impl Site for VichanB {
     }
 
     fn catalog(&self, http: &Client, cfg: &SiteCfg, board: &str) -> Result<Vec<Thread>, String> {
-        let url = format!("{}/{}/catalog.json", cfg.base.trim_end_matches('/'), board);
+        let url = format!(
+            "{}/{}/catalog.json",
+            cfg.base.trim_end_matches('/'),
+            enc_board(board)
+        );
         let v = parse_json(&http.get_text(&url)?)?;
         let base = cfg.base.clone();
         let mut out = Vec::new();
@@ -1084,9 +1130,9 @@ fn digits_prefix(s: &str) -> u64 {
 
 fn valid_board(b: &str) -> bool {
     !b.is_empty()
-        && b.len() <= 10
+        && b.len() <= 30
         && b.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '%'))
 }
 
 /// Parse a thread/post link into the site, board, thread and (optional) post it
@@ -1258,6 +1304,38 @@ mod tests {
             Some("https://leftypol.org/games/thumb/1-0.webp")
         );
         assert!(p.text.contains(">quote"));
+    }
+
+    #[test]
+    fn vichan_a_lainchan_extra_files_and_greek_board() {
+        let raw = r#"{"posts":[{"no":45487,"com":"op","time":1700000000,
+            "tim":"1798742418033-0","ext":".png","filename":"first","fsize":10,"w":3,"h":4,
+            "extra_files":[
+                {"tim":"1798742418033-1","ext":".png","filename":"second","fsize":20,"w":5,"h":6},
+                {"tim":"1798742418033-2","ext":".jpg","filename":"third","fsize":30,"w":7,"h":8}
+            ]}]}"#;
+        let cfg = SiteCfg {
+            base: "https://lainchan.org".into(),
+            cdn: None,
+            kind: "vichan_a".into(),
+            need_cookie: false,
+            need_proxy: false,
+            boards_url: None,
+            archive_base: None,
+        };
+        let v = parse_json(raw).unwrap();
+        let p = VichanA::post(&v["posts"][0], &cfg, "λ", true);
+        assert_eq!(p.files.len(), 3);
+        assert_eq!(p.files[0].name, "first");
+        assert_eq!(
+            p.files[0].thumb.as_deref(),
+            Some("https://lainchan.org/%CE%BB/thumb/1798742418033-0.png")
+        );
+        assert_eq!(p.files[1].name, "second");
+        assert_eq!(p.files[2].name, "third");
+        // percent-encoded links from a CLI URL must not be double-encoded
+        let p2 = VichanA::post(&v["posts"][0], &cfg, "%CE%BB", true);
+        assert_eq!(p2.files[0].thumb, p.files[0].thumb);
     }
 
     #[test]
@@ -1437,6 +1515,13 @@ mod tests {
         let l = parse_link(&cfg, "https://lainchan.org/g/res/123.html#q456").unwrap();
         assert_eq!((l.site.as_str(), l.board.as_str()), ("lainchan", "g"));
         assert_eq!((l.thread, l.post), (123, Some(456)));
+        // lainchan Greek board codes, raw and percent-encoded
+        let l = parse_link(&cfg, "https://lainchan.org/%CE%BB/res/45487.html").unwrap();
+        assert_eq!((l.site.as_str(), l.thread), ("lainchan", 45487));
+        assert_eq!(enc_board(&l.board), "%CE%BB");
+        let l = parse_link(&cfg, "https://lainchan.org/λ/res/1.html").unwrap();
+        assert_eq!((l.site.as_str(), l.thread), ("lainchan", 1));
+        assert_eq!(enc_board(&l.board), "%CE%BB");
 
         assert!(parse_link(&cfg, "https://example.com/a/thread/1").is_none());
         assert!(parse_link(&cfg, "not a link").is_none());

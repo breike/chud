@@ -396,7 +396,8 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
   redirects to the dead 4chan CDN), so archived posts show their thumbnails as
   images; `greentext` links are parsed as quotes with post refs.
 * **dvach** — `2ch.su` (also `2ch.org`) directly; files redirect to `2ch.su` (redirects are followed). `/test/` is missing from the mobile boards API, so it is appended to the board list by hand.
-* **lainchan** — `vichan_a`, inline files (`tim`/`ext`), thumbs
+* **lainchan** — `vichan_a`, inline files (`tim`/`ext` plus `extra_files` for
+  multi-file posts), Greek board codes (`/λ/`, `/Δ/`, `/Ω/`), thumbs
   `/{board}/thumb/{tim}.png`; posting reads the anti-bot fields from the live
   form and POSTs to `/post.php`.
 * **leftypol** — `vichan_a`, files in `files[]` with ready `file_path`/`thumb_path`

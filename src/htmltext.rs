@@ -358,7 +358,7 @@ pub fn parse_boards(html: &str) -> Vec<(String, String)> {
         }
         if !board
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
         {
             continue;
         }
@@ -413,6 +413,16 @@ mod tests {
             super::html_to_text("<a href=\"/b/res/123.html\">link</a>").2,
             vec![123]
         );
+    }
+
+    #[test]
+    fn parse_boards_keeps_greek_board_codes() {
+        let html = r#"<a href="/λ/index.html">λ</a> <a href="/Δ/index.html">diy</a> <a href="/sec/index.html">sec</a> <a href="/culture/index.html">cult</a>"#;
+        let boards = super::parse_boards(html);
+        let names: Vec<&str> = boards.iter().map(|(b, _)| b.as_str()).collect();
+        assert!(names.contains(&"λ"));
+        assert!(names.contains(&"Δ"));
+        assert!(names.contains(&"sec"));
     }
 
     #[test]
