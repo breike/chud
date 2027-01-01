@@ -1,6 +1,6 @@
 //! Site adapters: 4chan, dvach (makaba), vichan A (lainchan, leftypol), vichan B (endchan, kohlchan).
 
-use crate::config::SiteCfg;
+use crate::config::{Config, SiteCfg};
 use crate::htmltext::{html_to_text, parse_boards};
 use crate::http::Client;
 use crate::model::*;
@@ -209,7 +209,20 @@ impl Site for Chan4 {
             Err(e) => {
                 if e.contains("HTTP 404") {
                     if let Some(ab) = &cfg.archive_base {
-                        return fuuka_thread(http, ab, board, no);
+                        return match fuuka_thread(http, ab, board, no) {
+                            Ok(t) => Ok(t),
+                            Err(te) => {
+                                // A post permalink (`/{board}/post/{post}/`) carries the post
+                                // number, not its thread: resolve it through the archive API
+                                // and fetch that thread instead.
+                                if let Ok(tn) = fuuka_post_thread(http, ab, board, no) {
+                                    if tn != no {
+                                        return fuuka_thread(http, ab, board, tn);
+                                    }
+                                }
+                                Err(te)
+                            }
+                        };
                     }
                 }
                 return Err(e);
@@ -465,6 +478,28 @@ fn fuuka_thread(http: &Client, base: &str, board: &str, no: u64) -> Result<Threa
     );
     let txt = http.get_text(&url).map_err(|e| archive_hint(base, &e))?;
     parse_fuuka_thread(&txt, base, board, no).map_err(|e| format!("{}: {}", url, e))
+}
+
+/// Response of `/_/api/chan/post/?board=…&num=…`: the post object, whose
+/// `thread_num` is its thread (0 for an OP, whose thread is the post itself).
+fn parse_fuuka_post_thread(txt: &str, post: u64) -> Result<u64, String> {
+    let v = parse_json(txt)?;
+    if v.get("error").is_some() {
+        return Err(format!("archive: {}", s(&v, "error")));
+    }
+    let tn = n(&v, "thread_num");
+    Ok(if tn > 0 { tn } else { post })
+}
+
+fn fuuka_post_thread(http: &Client, base: &str, board: &str, post: u64) -> Result<u64, String> {
+    let url = format!(
+        "{}/_/api/chan/post/?board={}&num={}",
+        host_base(base),
+        board,
+        post
+    );
+    let txt = http.get_text(&url).map_err(|e| archive_hint(base, &e))?;
+    parse_fuuka_post_thread(&txt, post).map_err(|e| format!("{}: {}", url, e))
 }
 
 // ---------- dvach (makaba) ----------
@@ -927,6 +962,214 @@ pub fn post_url(cfg: &SiteCfg, board: &str, no: u64, post: u64, archived: bool) 
     }
 }
 
+// ---------- opening a thread from a web link ----------
+
+/// A thread (and optionally one post in it) parsed out of a web link.
+/// `thread == 0` means the link is an archive post permalink
+/// (`/{board}/post/{post}/`): the post number stands in for the thread and the
+/// adapter resolves the real thread through the archive API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadLink {
+    pub site: String,
+    pub board: String,
+    pub thread: u64,
+    pub post: Option<u64>,
+}
+
+fn host_of_url(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("www.")
+        .to_ascii_lowercase()
+}
+
+fn is_chan4_host(host: &str) -> bool {
+    host == "4chan.org"
+        || host == "boards.4chan.org"
+        || host == "boards.4channel.org"
+        || host == "4channel.org"
+        || host == "4cdn.org"
+        || host.ends_with(".4chan.org")
+        || host.ends_with(".4channel.org")
+        || host.ends_with(".4cdn.org")
+}
+
+fn is_dvach_host(host: &str) -> bool {
+    host == "2ch.hk" || host == "2ch.su" || host.ends_with(".2ch.hk") || host.ends_with(".2ch.su")
+}
+
+fn pick_site<F>(cfg: &Config, preferred: &str, pred: F) -> Option<String>
+where
+    F: Fn(&SiteCfg) -> bool,
+{
+    if let Some(sc) = cfg.site_cfg(preferred) {
+        if pred(sc) {
+            return Some(preferred.to_string());
+        }
+    }
+    cfg.sites
+        .iter()
+        .find(|(_, sc)| pred(sc))
+        .map(|(n, _)| n.clone())
+}
+
+/// Split an input link into (host, path segments, fragment). Accepts links with
+/// or without a scheme (`https://2ch.hk/b/res/1.html`, `2ch.hk/b/res/1.html`).
+fn split_link(raw: &str) -> Option<(String, Vec<String>, Option<String>)> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+    {
+        s = rest;
+    } else if s.contains("://") {
+        return None;
+    }
+    if s.starts_with('/') {
+        return None;
+    }
+    let (before_frag, frag) = match s.split_once('#') {
+        Some((a, b)) => (a, Some(b.to_string())),
+        None => (s, None),
+    };
+    let (hostport, pathq) = match before_frag.find('/') {
+        Some(i) => (&before_frag[..i], &before_frag[i..]),
+        None => (before_frag, ""),
+    };
+    let path = pathq.split('?').next().unwrap_or("");
+    let host = hostport
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("www.")
+        .to_ascii_lowercase();
+    if !host.contains('.') {
+        return None;
+    }
+    let segs: Vec<String> = path
+        .split('/')
+        .filter(|x| !x.is_empty())
+        .map(|x| x.to_string())
+        .collect();
+    Some((host, segs, frag))
+}
+
+fn digits_prefix(s: &str) -> u64 {
+    let d: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    d.parse().unwrap_or(0)
+}
+
+fn valid_board(b: &str) -> bool {
+    !b.is_empty()
+        && b.len() <= 10
+        && b.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Parse a thread/post link into the site, board, thread and (optional) post it
+/// points at. Understands the links `y` copies plus their web variants:
+/// `boards.4chan.org/{b}/thread/{n}[#p{p}]`, `{archive}/{b}/thread/{n}/`,
+/// `{archive}/{b}/post/{p}/`, `2ch.hk/{b}/res/{n}.html[#{p}]`,
+/// `{base}/{b}/res/{n}.html[#q{p}]` and `{base}/{b}/thread/{n}.html`.
+pub fn parse_link(cfg: &Config, raw: &str) -> Option<ThreadLink> {
+    let (host, segs, frag) = split_link(raw)?;
+
+    // Which configured site owns this host, and is it that site's archive?
+    let mut site: Option<String> = None;
+    let mut archived = false;
+    for (name, sc) in &cfg.sites {
+        let base_h = host_of_url(&sc.base);
+        let cdn_h = sc.cdn.as_deref().map(host_of_url).unwrap_or_default();
+        if host == base_h || (!cdn_h.is_empty() && host == cdn_h) {
+            site = Some(name.clone());
+            break;
+        }
+        let arch_h = sc
+            .archive_base
+            .as_deref()
+            .map(host_of_url)
+            .unwrap_or_default();
+        if !arch_h.is_empty() && host == arch_h {
+            site = Some(name.clone());
+            archived = true;
+            break;
+        }
+    }
+    if site.is_none() && is_chan4_host(&host) {
+        site = pick_site(cfg, "4chan", |sc| sc.kind == "chan4");
+    }
+    if site.is_none() && (host == "archived.moe" || host.ends_with(".archived.moe")) {
+        site = pick_site(cfg, "4chan", |sc| sc.kind == "chan4");
+        archived = true;
+    }
+    if site.is_none() && is_dvach_host(&host) {
+        site = pick_site(cfg, "dvach", |sc| sc.kind == "dvach");
+    }
+    let site = site?;
+
+    // /{board}/thread/{n}, /{board}/res/{n}.html and (archive) /{board}/post/{p}/
+    let mut board = String::new();
+    let mut thread = 0u64;
+    let mut post: Option<u64> = None;
+    for i in 1..segs.len().saturating_sub(1) {
+        let kind = segs[i].as_str();
+        match kind {
+            "thread" | "res" => {
+                let n = digits_prefix(
+                    segs[i + 1]
+                        .trim_end_matches(".html")
+                        .trim_end_matches(".json"),
+                );
+                if n > 0 {
+                    board = segs[i - 1].to_ascii_lowercase();
+                    thread = n;
+                    break;
+                }
+            }
+            "post" if archived => {
+                let n = digits_prefix(&segs[i + 1]);
+                if n > 0 {
+                    board = segs[i - 1].to_ascii_lowercase();
+                    post = Some(n);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !valid_board(&board) {
+        return None;
+    }
+    if thread == 0 && post.is_none() {
+        return None;
+    }
+    if post.is_none() {
+        if let Some(f) = frag {
+            let f = f.trim_start_matches(['p', 'q']);
+            let n = digits_prefix(f);
+            if n > 0 {
+                post = Some(n);
+            }
+        }
+    }
+    Some(ThreadLink {
+        site,
+        board,
+        thread,
+        post,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1130,5 +1373,68 @@ mod tests {
             super::post_url(&vichan, "games", 5, 7, false),
             "https://leftypol.org/games/res/5.html#q7"
         );
+    }
+
+    #[test]
+    fn links_open_threads_and_posts() {
+        let cfg = Config::default();
+        let l = parse_link(&cfg, "https://2ch.hk/b/res/339543934.html").unwrap();
+        assert_eq!(l.site, "dvach");
+        assert_eq!(l.board, "b");
+        assert_eq!(l.thread, 339543934);
+        assert_eq!(l.post, None);
+
+        let l = parse_link(&cfg, "https://2ch.hk/b/res/339543934.html#339544043").unwrap();
+        assert_eq!((l.thread, l.post), (339543934, Some(339544043)));
+
+        let l = parse_link(&cfg, "2ch.hk/b/res/339543934.html").unwrap();
+        assert_eq!((l.site.as_str(), l.thread), ("dvach", 339543934));
+
+        let l = parse_link(&cfg, "https://boards.4chan.org/a/thread/6288927").unwrap();
+        assert_eq!(l.site, "4chan");
+        assert_eq!(l.board, "a");
+        assert_eq!((l.thread, l.post), (6288927, None));
+
+        let l = parse_link(&cfg, "https://boards.4chan.org/a/thread/6288927#p6289999").unwrap();
+        assert_eq!((l.thread, l.post), (6288927, Some(6289999)));
+
+        let l = parse_link(&cfg, "https://boards.4channel.org/wsg/thread/42/").unwrap();
+        assert_eq!(
+            (l.site.as_str(), l.board.as_str(), l.thread),
+            ("4chan", "wsg", 42)
+        );
+
+        // archive: thread link and post permalink (post stands in for the thread)
+        let l = parse_link(&cfg, "https://archived.moe/gif/thread/31626732/").unwrap();
+        assert_eq!(
+            (l.site.as_str(), l.board.as_str(), l.thread),
+            ("4chan", "gif", 31626732)
+        );
+        let l = parse_link(&cfg, "https://archived.moe/gif/post/31626732/").unwrap();
+        assert_eq!((l.site.as_str(), l.board.as_str()), ("4chan", "gif"));
+        assert_eq!((l.thread, l.post), (0, Some(31626732)));
+
+        // vichan
+        let l = parse_link(&cfg, "https://lainchan.org/g/res/123.html#q456").unwrap();
+        assert_eq!((l.site.as_str(), l.board.as_str()), ("lainchan", "g"));
+        assert_eq!((l.thread, l.post), (123, Some(456)));
+
+        assert!(parse_link(&cfg, "https://example.com/a/thread/1").is_none());
+        assert!(parse_link(&cfg, "not a link").is_none());
+        assert!(parse_link(&cfg, "https://2ch.hk/b/").is_none());
+    }
+
+    #[test]
+    fn post_api_resolves_its_thread() {
+        assert_eq!(
+            parse_fuuka_post_thread(r#"{"num":31626732,"thread_num":31626000}"#, 31626732).unwrap(),
+            31626000
+        );
+        // an OP has thread_num 0: its thread is the post itself
+        assert_eq!(
+            parse_fuuka_post_thread(r#"{"num":31626000,"thread_num":0}"#, 31626000).unwrap(),
+            31626000
+        );
+        assert!(parse_fuuka_post_thread(r#"{"error":"Post not found."}"#, 1).is_err());
     }
 }

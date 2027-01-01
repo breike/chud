@@ -74,6 +74,7 @@ chud/
     model.rs     — normalised Board / Thread / Post / FileRef / Span
     sites.rs     — Site trait and 4chan / dvach / vichan A / vichan B adapters
                    + FoolFuuka archive fallback (archived.moe) for closed boards
+                   + web link builders (thread_url/post_url) and parse_link
     htmltext.rs  — comment HTML → flat text + ranges (links, quotes, spoilers)
     net.rs       — background worker: request queue (boards/catalog/thread/image) → events
   docs/
@@ -163,6 +164,27 @@ vichan `…/res/{no}.html#q{post}`).
   stall catalog loads. The UI never blocks.
 
 ## 6. Adapters (sites.rs)
+
+### Opening links (`chud <link>`)
+
+`sites::parse_link(cfg, raw) -> Option<ThreadLink>` maps a web link back to
+`{site, board, thread, post}` using the configured sites: the host is matched
+against each site's `base`/`cdn` host, then against the site's `archive_base`
+(archive links), then against built-in aliases (`boards.4chan.org` /
+`boards.4channel.org` / `*.4cdn.org` → a `chan4` site; `2ch.hk` / `2ch.su` → a
+`dvach` site; `archived.moe` → the `chan4` site). Path patterns:
+`/{board}/thread/{n}`, `/{board}/res/{n}.html` and, on an archive host,
+`/{board}/post/{p}/`. The fragment (`#123`, `#q123`, `#p123`) is the post
+anchor. An archive post permalink yields `thread == 0` and the post number in
+`post`: `Chan4::thread` requests the live thread with that number, gets a 404,
+tries the archive thread API, and if that has no such OP asks the archive
+`/_/api/chan/post/?board=…&num=…` for `thread_num` (0 for an OP means the post
+is the thread) and fetches that thread. `main()` loads the config once, parses
+the first argument (exit 2 with a usage line when it is not a link) and passes
+`Option<ThreadLink>` to `run_gui`, where `App::open_link` switches site, sets
+`board`, requests the catalog and the thread, and remembers the post in
+`pending_post`; the `Ev::Thread` handler selects it (`post_idx`) so the usual
+selection scrolling brings it into view.
 
 ```rust
 trait Site {

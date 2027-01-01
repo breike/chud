@@ -72,6 +72,33 @@ chud --fetch <site> <board> <no>   # thread
 
 `CHUD_DEBUG=1` prints HTTP and mouse-wheel debug lines to stderr.
 
+### Open a thread from a link
+
+```sh
+chud https://2ch.hk/b/res/339530409.html
+chud 'https://boards.4chan.org/a/thread/293154750#p293155000'
+chud https://archived.moe/gif/thread/31626732/
+```
+
+`chud <link>` opens the GUI directly at that thread: the site named in the
+`sites` config is selected (the link does not have to match the saved `site`),
+the board catalog is loaded for the list pane and the thread is opened with its
+post selected and scrolled into view when the link carries a post anchor.
+Understood links are the ones `y` copies, plus their web variants:
+
+* dvach — `https://2ch.hk/<board>/res/<thread>.html[#<post>]`
+* 4chan — `https://boards.4chan.org/<board>/thread/<thread>[#p<post>]`
+  (also `boards.4channel.org`, `4chan.org`, scheme-less `2ch.hk/...`)
+* vichan (lainchan, leftypol, endchan, kohlchan) —
+  `https://<host>/<board>/res/<thread>.html[#q<post>]`
+* the 4chan archive fallback — `https://archived.moe/<board>/thread/<thread>/`
+  and the post permalink `https://archived.moe/<board>/post/<post>/` (the post
+  number is resolved to its thread through the archive API)
+
+An unknown or unsupported link prints `unknown thread link: …` and the usage to
+stderr and exits with status 2. Opening a link does not rewrite the saved
+`site` in `config.json`.
+
 ## First run
 
 `chud` starts on the site list (4chan, dvach, lainchan, leftypol, endchan,

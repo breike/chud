@@ -388,6 +388,9 @@ struct App {
     cat_idx: usize,
     thread: Option<Thread>,
     post_idx: usize,
+    /// post to select once the thread requested by a link finishes loading:
+    /// (board, post number)
+    pending_post: Option<(String, u64)>,
     focus: Focus,
     list_scroll: f32,
     thread_scroll: f32,
@@ -713,6 +716,7 @@ impl App {
         self.tv = None;
         self.list_scroll = 0.0;
         self.focus = Focus::List;
+        self.pending_post = None;
         self.request_boards();
     }
 
@@ -735,9 +739,46 @@ impl App {
             None => return,
         };
         self.busy += 1;
+        self.pending_post = None;
         let nos = no.to_string();
         self.status = tf(self.lang, "загружаю тред {no}", &[("no", &nos)]);
         let _ = self.cmd_tx.send(Cmd::Thread(self.site.clone(), board, no));
+    }
+
+    /// Open the thread (and post, when the link points at one) from `chud <link>`:
+    /// switch to the owning site, load its catalog and the thread itself. The
+    /// archive post permalink has no thread number, so the post number is sent and
+    /// the chan4 adapter resolves the thread through the archive API.
+    fn open_link(&mut self, link: sites::ThreadLink) {
+        self.site = link.site.clone();
+        self.site_idx = self
+            .site_names
+            .iter()
+            .position(|n| n == &link.site)
+            .unwrap_or(0);
+        self.sites_view = false;
+        self.boards.clear();
+        self.board_idx = 0;
+        self.board = Some(link.board.clone());
+        self.catalog.clear();
+        self.cat_idx = 0;
+        self.thread = None;
+        self.tv = None;
+        self.list_scroll = 0.0;
+        self.thread_scroll = 0.0;
+        self.focus = Focus::List;
+        self.request_catalog(&link.board);
+        let target = if link.thread > 0 {
+            link.thread
+        } else {
+            link.post.unwrap_or(0)
+        };
+        if target > 0 {
+            self.request_thread(target);
+            if let Some(post) = link.post {
+                self.pending_post = Some((link.board.clone(), post));
+            }
+        }
     }
     fn request_image(&mut self, url: &str) {
         if url.is_empty() || self.images.contains_key(url) || self.pending.contains(url) {
@@ -852,9 +893,17 @@ impl App {
                             "тред {no}: постов {n}",
                             &[("no", &nos), ("n", &n)],
                         );
+                        let mut sel = 0usize;
+                        if let Some((pb, pno)) = self.pending_post.take() {
+                            if pb == board {
+                                if let Some(i) = th.posts.iter().position(|p| p.no == pno) {
+                                    sel = i;
+                                }
+                            }
+                        }
                         self.request_images(&th);
                         self.thread = Some(th);
-                        self.post_idx = 0;
+                        self.post_idx = sel;
                         self.thread_scroll = 0.0;
                         self.focus = Focus::Thread;
                         self.tv_dirty = true;
@@ -4464,7 +4513,20 @@ fn main() {
         fetch_cli(&args[1..]);
         return;
     }
-    if let Err(e) = run_gui() {
+    let cfg = Config::load();
+    // `chud <link>` opens the thread (and selects the post) the web link points at.
+    let link = match args.first() {
+        Some(a) => match sites::parse_link(&cfg, a) {
+            Some(l) => Some(l),
+            None => {
+                eprintln!("unknown thread link: {}", a);
+                eprintln!("usage: chud [<thread link>] | chud --fetch <site> <board> [thread]");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
+    if let Err(e) = run_gui(cfg, link) {
         eprintln!("error: {}", e);
         std::process::exit(1);
     }
@@ -4620,8 +4682,7 @@ fn resolve_font(configured: &str) -> String {
     "/usr/share/fonts/TTF/DejaVuSansMono.ttf".to_string()
 }
 
-fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = Config::load();
+fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn std::error::Error>> {
     let theme_idx = theme::index_of(&cfg.theme);
     let site = cfg.site.clone();
 
@@ -4655,6 +4716,7 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
         cat_idx: 0,
         thread: None,
         post_idx: 0,
+        pending_post: None,
         focus: Focus::List,
         list_scroll: 0.0,
         thread_scroll: 0.0,
@@ -4721,6 +4783,9 @@ fn run_gui() -> Result<(), Box<dyn std::error::Error>> {
     };
     app.set_metrics(&fonts);
     app.init_sites();
+    if let Some(l) = link {
+        app.open_link(l);
+    }
     if let Some((err, bak)) = config::last_load_issue() {
         app.status = tf(
             app.lang,
