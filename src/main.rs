@@ -415,6 +415,8 @@ struct ComposeModal {
     board: String,
     /// 0 = new thread, otherwise the thread number to reply to.
     thread: u64,
+    /// dvach shows and validates its emoji captcha; lainchan needs none.
+    needs_captcha: bool,
     path: std::path::PathBuf,
     raw: String,
     parsed: ComposeParsed,
@@ -598,9 +600,9 @@ fn editor_display(cmd: &str) -> String {
     "vi".into()
 }
 
-fn compose_template(lang: Lang) -> String {
-    format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n:captcha ? ? ? ?\n",
+fn compose_template(lang: Lang, needs_captcha: bool) -> String {
+    let mut out = format!(
+        "{}\n{}\n{}\n",
         tr(
             lang,
             "#chud: напишите пост ниже; file:///путь/к/файлу прикрепит файл и будет убран из текста"
@@ -613,23 +615,29 @@ fn compose_template(lang: Lang) -> String {
             lang,
             "#chud: чтобы отменить, оставьте отдельную строку :cancel или удалите этот файл"
         ),
-        tr(
-            lang,
-            "#chud: капча показана в окне chud: фигуры на картинке и 8 пронумерованных иконок"
-        ),
-        tr(
-            lang,
-            "#chud: в строке :captcha вместо ? впишите номера иконок (1-8), подходящих к фигурам на картинке"
-        ),
-        tr(
-            lang,
-            "#chud: если нужной фигуры нет среди иконок, впишите -1 (универсальный токен «нет»)"
-        ),
-        tr(
-            lang,
-            "#chud: порядок фигур не важен; :send отправит пост после проверки капчи"
-        )
-    )
+    );
+    if needs_captcha {
+        out.push_str(&format!(
+            "{}\n{}\n{}\n{}\n:captcha ? ? ? ?\n",
+            tr(
+                lang,
+                "#chud: капча показана в окне chud: фигуры на картинке и 8 пронумерованных иконок"
+            ),
+            tr(
+                lang,
+                "#chud: в строке :captcha вместо ? впишите номера иконок (1-8), подходящих к фигурам на картинке"
+            ),
+            tr(
+                lang,
+                "#chud: если нужной фигуры нет среди иконок, впишите -1 (универсальный токен «нет»)"
+            ),
+            tr(
+                lang,
+                "#chud: порядок фигур не важен; :send отправит пост после проверки капчи"
+            ),
+        ));
+    }
+    out
 }
 
 fn new_compose_path() -> std::path::PathBuf {
@@ -645,15 +653,15 @@ fn open_compose(app: &mut App) {
         app.status = tr(app.lang, "сначала откройте доску или тред").into();
         return;
     }
-    let kind = app
+    let (supported, needs_captcha) = app
         .cfg
         .site_cfg(&app.site)
-        .map(|s| s.kind.as_str())
-        .unwrap_or("");
-    if kind != "dvach" {
+        .map(|s| (posting::supports_posting(s), s.kind == "dvach"))
+        .unwrap_or((false, false));
+    if !supported {
         app.status = tr(
             app.lang,
-            "отправка постов пока поддерживается только на dvach",
+            "отправка постов пока поддерживается только на dvach и lainchan",
         )
         .into();
         return;
@@ -661,7 +669,7 @@ fn open_compose(app: &mut App) {
     let board = app.board.clone().unwrap_or_default();
     let thread = app.thread.as_ref().map(|t| t.no).unwrap_or(0);
     let path = new_compose_path();
-    let raw = compose_template(app.lang);
+    let raw = compose_template(app.lang, needs_captcha);
     if let Err(e) = std::fs::write(&path, &raw) {
         app.status = tf(
             app.lang,
@@ -692,6 +700,7 @@ fn open_compose(app: &mut App) {
     app.compose_modal = Some(ComposeModal {
         board,
         thread,
+        needs_captcha,
         path,
         raw,
         parsed,
@@ -705,7 +714,9 @@ fn open_compose(app: &mut App) {
         posting: false,
         post_req: 0,
     });
-    request_captcha(app);
+    if needs_captcha {
+        request_captcha(app);
+    }
 }
 
 /// Ask the network worker for a fresh emoji captcha and show it in the composer.
@@ -870,6 +881,31 @@ fn poll_compose(app: &mut App) {
                 return;
             }
             let lang = app.lang;
+            if !m.needs_captcha {
+                let board = m.board.clone();
+                let thread = m.thread;
+                let text = m.parsed.text.clone();
+                let files = m.parsed.files.clone();
+                let req = next_req_id();
+                m.posting = true;
+                m.post_req = req;
+                m.error.clear();
+                m.last_handled = Some(m.raw.clone());
+                let _ = app.cmd_tx.send(Cmd::Post {
+                    req,
+                    site: app.site.clone(),
+                    board,
+                    thread,
+                    text,
+                    files,
+                    captcha_id: String::new(),
+                    challenge: posting::CaptchaChallenge::default(),
+                    keyboard_b64: Vec::new(),
+                    target_indices: Vec::new(),
+                });
+                app.status = tr(app.lang, "отправляю пост…").into();
+                return;
+            }
             let Some(cap) = m.captcha.as_ref() else {
                 m.error = if m.captcha_error.is_empty() {
                     tr(lang, "капча ещё не загружена, подождите").into()
@@ -1089,7 +1125,7 @@ const SETTING_HELP: &[(&str, &str)] = &[
     ),
     (
         "editor_cmd",
-        "команда редактора для написания постов (клавиша i): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
+        "команда редактора для написания постов (клавиша i): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; на dvach в шаблоне есть строка :captcha для ответа капчи, на lainchan её нет; пример: nvim или kitty -e nvim",
     ),
 ];
 
@@ -2703,7 +2739,7 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ),
     (
         "i",
-        "написать пост во внешнем редакторе (editor_cmd): в треде — ответ, в каталоге/борде — новый тред; file://... в тексте прикрепляет файл, :send отправляет, :cancel или удаление файла отменяет; в окне показана капча, её номера вписываются в строку :captcha (1-8, -1 — такой фигуры нет среди иконок; отправка пока только на dvach)",
+        "написать пост во внешнем редакторе (editor_cmd): в треде — ответ, в каталоге/борде — новый тред; file://... в тексте прикрепляет файл, :send отправляет, :cancel или удаление файла отменяет; на dvach в окне показана капча, её номера вписываются в строку :captcha (1-8, -1 — такой фигуры нет среди иконок), на lainchan капчи нет; отправка поддерживается на dvach и lainchan",
     ),
     (
         "y",
@@ -7826,9 +7862,12 @@ mod compose_tests {
             parse_captcha_answer(Lang::En, &tok(&["9", "2", "3", "4"]), 8),
             CaptchaAnswer::Invalid(_)
         ));
-        let tmpl = compose_template(Lang::En);
+        let tmpl = compose_template(Lang::En, true);
         assert!(tmpl.contains(":captcha ? ? ? ?"));
         assert!(tmpl.contains("-1"));
+        let plain = compose_template(Lang::En, false);
+        assert!(!plain.contains(":captcha"));
+        assert!(plain.contains(":send"));
     }
 
     #[test]

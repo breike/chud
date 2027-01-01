@@ -72,7 +72,7 @@ chud/
     theme.rs     — colour palettes + WCAG contrast correction
     cookies.rs   — Firefox cookies.sqlite import and persistent cookie jar
     http.rs      — ureq client with proxy, cookie jar, POST/multipart, UA, retries
-    posting.rs   — dvach emoji captcha, sha512 proof-of-work, multipart posting
+    posting.rs   — posting backends: dvach emoji captcha/PoW, lainchan anti-bot form
     model.rs     — normalised Board / Thread / Post / FileRef / Span
     sites.rs     — Site trait and 4chan / dvach / vichan A / vichan B adapters
                    + FoolFuuka archive fallback (archived.moe) for closed boards
@@ -174,16 +174,24 @@ vichan `…/res/{no}.html#q{post}`).
   dispatcher thread re-reads `Config::load()` per command and spawns a thread per
   command so blocking downloads/posting never stall catalog loads. The UI never
   blocks.
-* `posting.rs`: dvach posting. `start_captcha` calls `/api/captcha/emoji/id` then
-  `/api/captcha/emoji/show?id=`, decodes the PNGs with `base64` (icon base64 strings
-  double as stable identities); `post_dvach` clicks the selected icons via
-  `/api/captcha/emoji/click`, follows the re-randomised keyboards by matching icon
-  identities, solves `sha512(template.replace("%d", i)) == hash` with `sha2`, then
-  POSTs multipart fields (`task=post`, board, thread, comment, `emoji_captcha_id`,
-  `2ch_challenge`, `file[]` attachments) to `/user/posting?nc=1`. A vanished target
-  or server captcha error becomes `PostOutcome::CaptchaRetry`, other error codes
-  become `PostOutcome::Failed`; success returns the post/thread number. Response
-  cookies (`usercode_auth`, `op_<board>_<thread>`) stay in the jar.
+* `posting.rs`: site posting backends. dvach: `start_captcha` calls
+  `/api/captcha/emoji/id` then `/api/captcha/emoji/show?id=`, decodes the PNGs
+  with `base64` (icon base64 strings double as stable identities); `post_dvach`
+  clicks the selected icons via `/api/captcha/emoji/click`, follows the
+  re-randomised keyboards by matching icon identities, solves
+  `sha512(template.replace("%d", i)) == hash` with `sha2`, then POSTs multipart
+  fields (`task=post`, board, thread, comment, `emoji_captcha_id`,
+  `2ch_challenge`, `file[]` attachments) to `/user/posting?nc=1`. A vanished
+  target or server captcha error becomes `PostOutcome::CaptchaRetry`, other
+  error codes become `PostOutcome::Failed`; success returns the post/thread
+  number. Response cookies (`usercode_auth`, `op_<board>_<thread>`) stay in the
+  jar. lainchan (vichan): `post_lainchan` fetches the board/thread HTML right
+  before posting, parses every `input`/`textarea` of `<form name="post">`
+  (including the emoji-named hidden anti-bot fields and `hash`, decoded from
+  HTML entities), overwrites board/thread/name/email/subject/body/password,
+  POSTs multipart to `/post.php` with `file1`…`file3` (`post_multipart_named`)
+  and parses the new post/thread from the **unfollowed** 302 `Location`
+  (ureq drops URL fragments on redirects, vichan puts the post number there).
 
 ## 6. Adapters (sites.rs)
 
@@ -450,7 +458,8 @@ table. Scripts the UI font lacks (Chinese) fall back to a fontconfig match
 
 ## 13. Known limitations
 
-* Posting is implemented only for dvach (emoji captcha + file uploads); other
+* Posting is implemented for dvach (emoji captcha + file uploads) and lainchan
+  (hidden anti-bot form fields; no captcha, up to 3 files); 4chan and other
   sites are read-only, and passcodes/search are not supported.
 * No on-disk image cache (session memory only), no GIF/WebM animation.
 * No text selection inside posts (the `>>refs` are parsed but not clickable yet).
@@ -466,22 +475,25 @@ table. Scripts the UI font lacks (Chinese) fall back to a fontconfig match
 
 ## 15. Deliberately out of scope for now
 
-Posting on sites other than dvach, passcodes, search, soyjak.st, on-disk image
-cache, vim-style text selection (hit-testing via
+Posting on 4chan and vichan sites other than lainchan, passcodes, search,
+soyjak.st, on-disk image cache, vim-style text selection (hit-testing via
 `TTF_GetTextSubStringForPoint` is left as a hook for later).
 
 
 ## Composer (external editor) and posting
 
 `i` opens a post composer for the current board/thread (`thread = 0` for a new
-thread) on dvach; other adapters refuse with a status message.
+thread) on dvach or lainchan; other adapters refuse with a status message.
 `Config.editor_cmd` (or `$VISUAL`/`$EDITOR`/`vi`) is spawned with a unique temp
 file under `$TMPDIR` whose `#chud` lines explain the format in the UI language.
-The template contains a `:captcha ? ? ? ?` line (four placeholders) in addition
-to the post text area. While the composer is open `Cmd::CaptchaStart` fetches a
-fresh captcha through `posting.rs`; `Ev::Captcha` pushes the challenge and 8
-keyboard PNGs into the shared texture cache under `captcha://<req>/...` keys and
-stores the id, proof-of-work challenge and keyboard base64 identities in
+On dvach the template contains a `:captcha ? ? ? ?` line (four placeholders);
+on lainchan it contains only the post text area and the `:send` / `:cancel`
+markers. `ComposeModal.needs_captcha` selects the flow.
+
+For dvach, while the composer is open `Cmd::CaptchaStart` fetches a fresh
+captcha through `posting.rs`; `Ev::Captcha` pushes the challenge and 8 keyboard
+PNGs into the shared texture cache under `captcha://<req>/...` keys and stores
+the id, proof-of-work challenge and keyboard base64 identities in
 `ComposeModal.captcha`. `draw_compose_modal` renders the challenge picture, the
 numbered keyboard icons, the parsed `:captcha` line, errors and the wrapped text
 preview (it covers the app footer, so it draws its own status/hint; while open
@@ -489,15 +501,17 @@ only `Esc` is handled in chud and mouse events are ignored).
 
 A ~200 ms poll reads the file, strips `#chud` lines, recognises `:captcha`,
 `:send` and `:cancel`, extracts `file://` tokens into attachments (percent
-decoding; tokens removed from the text) and previews the body. The `:captcha`
-answer is four tokens: icon numbers 1–8 (0-based indices sent to the worker) or
-the universal, language-independent token `-1` for a shape absent from the
-keyboard; `?` placeholders and out-of-range tokens are validation errors. On
-`:send` the modal validates attachments, then sends `Cmd::Post` with the post
-text, files, captcha id/challenge, initial keyboard and selected indices; the
-modal stays open (posting flag) so a `CaptchaRetry` can refresh the captcha and
-ask for updated numbers. `Ev::Posted` closes/deletes the temp file on success
-(showing the post number, reloading the thread and selecting the sent post via
-`pending_post`), or stores the localized error and lets the user edit the file
-again. `:cancel`, deleting the temp file
-or `Esc` cancels and kills only chud's own editor child process.
+decoding; tokens removed from the text) and previews the body. For dvach the
+`:captcha` answer is four tokens: icon numbers 1–8 (0-based indices sent to the
+worker) or the universal, language-independent token `-1` for a shape absent
+from the keyboard; `?` placeholders and out-of-range tokens are validation
+errors; `Cmd::Post` carries the post text, files, captcha id/challenge, initial
+keyboard and selected indices and the modal stays open (posting flag) so a
+`CaptchaRetry` can refresh the captcha. For lainchan `:send` needs no captcha
+and sends `Cmd::Post` straight away with empty captcha fields; the worker runs
+`post_lainchan` (anti-bot form parse + `/post.php` multipart with `file1`…).
+`Ev::Posted` closes/deletes the temp file on success (showing the post number,
+reloading the thread and selecting the sent post via `pending_post`), or
+stores the localized error and lets the user edit the file again. `:cancel`,
+deleting the temp file or `Esc` cancels and kills only chud's own editor child
+process.

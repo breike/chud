@@ -1,6 +1,7 @@
-//! dvach (2ch.su / 2ch.org) posting: emoji captcha, proof-of-work challenge and
-//! the multipart `/user/posting` request. The HTTP client carries the cookie
-//! jar, so usercode/OP cookies returned by the server are kept for later posts.
+//! Site posting backends: dvach (2ch.su / 2ch.org) with its emoji captcha and
+//! sha512 proof-of-work, and lainchan (vichan) with the hidden anti-bot form
+//! fields. The HTTP client carries the cookie jar, so session cookies returned
+//! by the server are kept for later posts.
 
 use std::path::PathBuf;
 
@@ -9,6 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 
 use crate::config::SiteCfg;
+use crate::htmltext::decode_entities;
 use crate::http::Client;
 
 #[derive(Clone, Debug, Default)]
@@ -365,6 +367,437 @@ pub fn post_dvach(
     ))
 }
 
+fn is_lainchan(cfg: &SiteCfg) -> bool {
+    cfg.kind == "vichan_a" && cfg.base.to_ascii_lowercase().contains("lainchan")
+}
+
+/// Whether this site has a posting backend implemented in chud.
+pub fn supports_posting(cfg: &SiteCfg) -> bool {
+    cfg.kind == "dvach" || is_lainchan(cfg)
+}
+
+fn encode_path_segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Extract attributes from one HTML open tag (`<input ...>`), preserving
+/// non-ASCII names such as the emoji anti-bot field names vichan generates.
+fn parse_tag_attrs(tag: &str) -> Vec<(String, String)> {
+    let b = tag.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' && b[i] != b'/' {
+        i += 1;
+    }
+    let mut attrs = Vec::new();
+    loop {
+        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
+            i += 1;
+        }
+        if i >= b.len() || b[i] == b'>' {
+            break;
+        }
+        let name_start = i;
+        while i < b.len()
+            && !b[i].is_ascii_whitespace()
+            && b[i] != b'='
+            && b[i] != b'>'
+            && b[i] != b'/'
+        {
+            i += 1;
+        }
+        if i == name_start {
+            break;
+        }
+        let name = decode_entities(&tag[name_start..i]).to_ascii_lowercase();
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let quote = b[i];
+                i += 1;
+                let value_start = i;
+                while i < b.len() && b[i] != quote {
+                    i += 1;
+                }
+                value = tag[value_start..i].to_string();
+                if i < b.len() {
+                    i += 1;
+                }
+            } else {
+                let value_start = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    i += 1;
+                }
+                value = tag[value_start..i].to_string();
+            }
+            value = decode_entities(&value);
+        }
+        attrs.push((name, value));
+    }
+    attrs
+}
+
+fn attr_value<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn find_tag_end(html: &str, start: usize) -> Option<usize> {
+    let b = html.as_bytes();
+    let mut i = start + 1;
+    let mut quote: Option<u8> = None;
+    while i < b.len() {
+        if let Some(q) = quote {
+            if b[i] == q {
+                quote = None;
+            }
+        } else if b[i] == b'"' || b[i] == b'\'' {
+            quote = Some(b[i]);
+        } else if b[i] == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parse the `<form name="post">` of a vichan board/thread page into the hidden
+/// anti-bot fields that must be echoed back. File inputs, checkboxes and radio
+/// inputs are skipped (files are attached separately and `spoiler` is set
+/// explicitly by the caller).
+fn parse_vichan_form_fields(html: &str) -> Option<Vec<(String, String)>> {
+    let low = html.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = low[pos..].find("<form") {
+        let start = pos + rel;
+        let after = start + 5;
+        if after < low.len()
+            && !low.as_bytes()[after].is_ascii_whitespace()
+            && low.as_bytes()[after] != b'>'
+        {
+            pos = after;
+            continue;
+        }
+        let end = match find_tag_end(html, start) {
+            Some(v) => v,
+            None => return None,
+        };
+        let attrs = parse_tag_attrs(&html[start..=end]);
+        if attr_value(&attrs, "name").map(|v| v.eq_ignore_ascii_case("post")) != Some(true) {
+            pos = end + 1;
+            continue;
+        }
+        let form_end = low[end + 1..]
+            .find("</form>")
+            .map(|i| end + 1 + i)
+            .unwrap_or(html.len());
+        let mut fields = Vec::new();
+        let mut i = end + 1;
+        while i < form_end {
+            let Some(lt_rel) = html[i..form_end].find('<') else {
+                break;
+            };
+            let lt = i + lt_rel;
+            let rest_low = &low[lt..form_end];
+            if rest_low.starts_with("<input") {
+                let after_tag = lt + 6;
+                let boundary_ok = after_tag >= form_end
+                    || low.as_bytes()[after_tag].is_ascii_whitespace()
+                    || low.as_bytes()[after_tag] == b'/'
+                    || low.as_bytes()[after_tag] == b'>';
+                if !boundary_ok {
+                    i = after_tag;
+                    continue;
+                }
+                let Some(tag_end) = find_tag_end(html, lt) else {
+                    break;
+                };
+                if tag_end >= form_end {
+                    break;
+                }
+                let attrs = parse_tag_attrs(&html[lt..=tag_end]);
+                let name = attr_value(&attrs, "name").unwrap_or("").to_string();
+                let typ = attr_value(&attrs, "type")
+                    .unwrap_or("text")
+                    .to_ascii_lowercase();
+                if !name.is_empty() && !matches!(typ.as_str(), "file" | "checkbox" | "radio") {
+                    let value = attr_value(&attrs, "value").unwrap_or("").to_string();
+                    fields.push((name, value));
+                }
+                i = tag_end + 1;
+                continue;
+            }
+            if rest_low.starts_with("<textarea") {
+                let after_tag = lt + 9;
+                let boundary_ok = after_tag >= form_end
+                    || low.as_bytes()[after_tag].is_ascii_whitespace()
+                    || low.as_bytes()[after_tag] == b'>';
+                if !boundary_ok {
+                    i = after_tag;
+                    continue;
+                }
+                let Some(tag_end) = find_tag_end(html, lt) else {
+                    break;
+                };
+                if tag_end >= form_end {
+                    break;
+                }
+                let attrs = parse_tag_attrs(&html[lt..=tag_end]);
+                let name = attr_value(&attrs, "name").unwrap_or("").to_string();
+                let close_rel = low[tag_end + 1..form_end].find("</textarea>");
+                let content_end = close_rel.map(|r| tag_end + 1 + r).unwrap_or(form_end);
+                if !name.is_empty() {
+                    let raw = &html[tag_end + 1..content_end];
+                    fields.push((name, decode_entities(raw).trim().to_string()));
+                }
+                i = if close_rel.is_some() {
+                    content_end + "</textarea>".len()
+                } else {
+                    form_end
+                };
+                continue;
+            }
+            i = lt + 1;
+        }
+        return Some(fields);
+    }
+    None
+}
+
+fn set_field(fields: &mut Vec<(String, String)>, key: &str, value: String) {
+    let mut found = false;
+    let mut i = 0usize;
+    while i < fields.len() {
+        if fields[i].0 == key {
+            if !found {
+                fields[i].1 = value.clone();
+                found = true;
+                i += 1;
+            } else {
+                fields.remove(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if !found {
+        fields.push((key.to_string(), value));
+    }
+}
+
+fn remove_field(fields: &mut Vec<(String, String)>, key: &str) {
+    fields.retain(|(k, _)| k != key);
+}
+
+fn random_password() -> String {
+    use std::io::Read as _;
+    let mut buf = [0u8; 8];
+    let mut seed: u64 = 0;
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+        seed = u64::from_le_bytes(buf);
+    }
+    if seed == 0 {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        seed = t ^ ((std::process::id() as u64) << 32) ^ 0x9e37_79b9_7f4a_7c15;
+    }
+    let mut x = seed;
+    let mut out = String::with_capacity(16);
+    while out.len() < 16 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.push_str(&(x as u32 & 0xffff).to_string());
+        if out.len() > 16 {
+            out.truncate(16);
+        }
+    }
+    while out.len() < 16 {
+        out.push('0');
+    }
+    out
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn lainchan_error(html: &str) -> Option<String> {
+    let low = html.to_ascii_lowercase();
+    let h1 = low.find("<h1")?;
+    let h1_end = find_tag_end(html, h1)?;
+    let h1_close_rel = low[h1_end + 1..].find("</h1>")?;
+    let h1_text = strip_tags(&html[h1_end + 1..h1_end + 1 + h1_close_rel])
+        .trim()
+        .to_string();
+    if !h1_text.eq_ignore_ascii_case("error") {
+        return None;
+    }
+    let after = h1_end + 1 + h1_close_rel + 5;
+    let h2_rel = low[after..].find("<h2")?;
+    let h2 = after + h2_rel;
+    let h2_end = find_tag_end(html, h2)?;
+    let h2_close_rel = low[h2_end + 1..].find("</h2>")?;
+    let msg = decode_entities(&strip_tags(&html[h2_end + 1..h2_end + 1 + h2_close_rel]))
+        .trim()
+        .to_string();
+    if msg.is_empty() {
+        None
+    } else {
+        Some(msg)
+    }
+}
+
+fn parse_vichan_location(location: &str, reply_thread: u64) -> Option<(u64, u64)> {
+    let (without_frag, frag) = match location.split_once('#') {
+        Some((a, b)) => (a, Some(b)),
+        None => (location, None),
+    };
+    let lower = without_frag.to_ascii_lowercase();
+    let res_pos = lower
+        .find("/res/")
+        .map(|p| p + 5)
+        .or_else(|| lower.strip_prefix("res/").map(|_| 4))?;
+    let digits: String = without_frag[res_pos..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let thread_no: u64 = digits.parse().ok()?;
+    if thread_no == 0 {
+        return None;
+    }
+    let post_no = frag
+        .and_then(|f| {
+            let t = f.trim_start_matches(['q', 'p']);
+            let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().ok()
+        })
+        .unwrap_or(if reply_thread == 0 {
+            thread_no
+        } else {
+            reply_thread
+        });
+    Some((thread_no, post_no))
+}
+
+/// Post to lainchan (vichan): fetch the board/thread page right before sending
+/// (the hidden anti-bot fields expire), echo all of its `<form name="post">`
+/// inputs back with the real message/files, and read the new thread/post number
+/// from the redirect's `Location` header (ureq would drop the fragment).
+pub fn post_lainchan(
+    http: &Client,
+    cfg: &SiteCfg,
+    board: &str,
+    thread: u64,
+    text: &str,
+    files: &[PathBuf],
+) -> Result<PostOutcome, String> {
+    if files.len() > 3 {
+        return Err("lainchan supports at most 3 files".into());
+    }
+    let base = base(cfg);
+    let board_seg = encode_path_segment(board);
+    let page_url = if thread > 0 {
+        format!("{}/{}/res/{}.html", base, board_seg, thread)
+    } else {
+        format!("{}/{}/", base, board_seg)
+    };
+    let html = http.get_text(&page_url)?;
+    let mut fields = parse_vichan_form_fields(&html)
+        .ok_or_else(|| "lainchan: posting form not found on page".to_string())?;
+    set_field(&mut fields, "board", board.to_string());
+    if thread > 0 {
+        set_field(&mut fields, "thread", thread.to_string());
+    } else {
+        remove_field(&mut fields, "thread");
+    }
+    set_field(&mut fields, "name", String::new());
+    set_field(&mut fields, "email", String::new());
+    set_field(&mut fields, "subject", String::new());
+    set_field(&mut fields, "body", text.to_string());
+    set_field(&mut fields, "password", random_password());
+    let named_files: Vec<(String, PathBuf)> = files
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (format!("file{}", i + 1), p.clone()))
+        .collect();
+    let post_url = format!("{}/post.php", base);
+    let headers: Vec<(&str, &str)> = vec![
+        ("Referer", page_url.as_str()),
+        ("Origin", base.as_str()),
+        (
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        ),
+    ];
+    let (status, body, location) =
+        http.post_multipart_named(&post_url, &fields, &named_files, &headers, false)?;
+    let body_txt = String::from_utf8_lossy(&body).into_owned();
+    if (300..400).contains(&status) {
+        if let Some(loc) = location {
+            if let Some((thread_no, post_no)) = parse_vichan_location(&loc, thread) {
+                return Ok(PostOutcome::Posted {
+                    num: post_no,
+                    thread: thread_no,
+                });
+            }
+            if let Some(msg) = lainchan_error(&body_txt) {
+                return Err(msg);
+            }
+            return Err(format!(
+                "lainchan: unexpected redirect location {:?}",
+                loc.chars().take(120).collect::<String>()
+            ));
+        }
+    }
+    if let Some(msg) = lainchan_error(&body_txt) {
+        return Err(msg);
+    }
+    if body_txt.contains("\"captcha\"") && body_txt.contains("true") {
+        return Err("lainchan requires a captcha, which is not supported".into());
+    }
+    if status != 200 {
+        return Err(format!(
+            "HTTP {}: {}",
+            status,
+            body_txt.chars().take(160).collect::<String>()
+        ));
+    }
+    Err(format!(
+        "unexpected lainchan posting response: {}",
+        body_txt.chars().take(160).collect::<String>()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +829,53 @@ mod tests {
         let next = vec!["x".to_string(), "c".to_string(), "a".to_string()];
         assert_eq!(find_target(&next, &["c".to_string()]), Some((1, 0)));
         assert_eq!(find_target(&next, &["q".to_string()]), None);
+    }
+    #[test]
+    fn lainchan_form_fields_are_extracted() {
+        let html = r#"<html><body><form name="other"><input name="x" value="1"></form>
+<form name="post" action="/post.php"><input type="hidden" name="thread" value="1">
+<div style="display:none"><input type="text" name="a⛔b" value="q&#039;w&lt;e&amp;r"></div>
+<textarea name="message" style="display:none">84831</textarea>
+<input type="text" name="name" value="old"><input type="file" name="file1">
+<input type="checkbox" name="spoiler"><input type="submit" name="post" value="Post">
+<input type="hidden" name="hash" value="abc123"></form></body></html>"#;
+        let f = parse_vichan_form_fields(html).expect("form");
+        let get = |k: &str| f.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("a⛔b"), Some("q'w<e&r"));
+        assert_eq!(get("message"), Some("84831"));
+        assert_eq!(get("hash"), Some("abc123"));
+        assert_eq!(get("post"), Some("Post"));
+        assert_eq!(get("file1"), None);
+        assert_eq!(get("spoiler"), None);
+    }
+
+    #[test]
+    fn lainchan_redirect_and_error_parsing() {
+        assert_eq!(
+            parse_vichan_location("https://lainchan.org/r/res/1.html#q42", 1),
+            Some((1, 42))
+        );
+        assert_eq!(parse_vichan_location("/r/res/9.html#77", 9), Some((9, 77)));
+        assert_eq!(parse_vichan_location("/r/res/9.html", 9), Some((9, 9)));
+        assert_eq!(parse_vichan_location("/r/res/12.html", 0), Some((12, 12)));
+        let html = "<html><h1>Error</h1><p>x</p><h2>Spam detected &amp; blocked</h2></html>";
+        assert_eq!(
+            lainchan_error(html).as_deref(),
+            Some("Spam detected & blocked")
+        );
+        assert_eq!(lainchan_error("<html>ok</html>"), None);
+    }
+
+    #[test]
+    fn set_field_replaces_without_duplicates() {
+        let mut f = vec![
+            ("board".to_string(), "old".to_string()),
+            ("hash".to_string(), "h".to_string()),
+            ("board".to_string(), "old2".to_string()),
+        ];
+        set_field(&mut f, "board", "new".to_string());
+        assert_eq!(f.iter().filter(|(k, _)| k == "board").count(), 1);
+        assert_eq!(f.iter().find(|(k, _)| k == "board").unwrap().1, "new");
+        assert_eq!(f.iter().find(|(k, _)| k == "hash").unwrap().1, "h");
     }
 }

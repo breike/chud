@@ -72,9 +72,23 @@ impl Client {
     fn read_response(
         &self,
         url: &str,
-        mut resp: ureq::http::Response<ureq::Body>,
+        resp: ureq::http::Response<ureq::Body>,
     ) -> Result<(u16, Vec<u8>), String> {
+        let (status, body, _) = self.read_response_parts(url, resp)?;
+        Ok((status, body))
+    }
+
+    fn read_response_parts(
+        &self,
+        url: &str,
+        mut resp: ureq::http::Response<ureq::Body>,
+    ) -> Result<(u16, Vec<u8>, Option<String>), String> {
         let status = resp.status().as_u16();
+        let location = resp
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
         let set_cookies: Vec<String> = resp
             .headers()
             .get_all("set-cookie")
@@ -95,7 +109,7 @@ impl Client {
         if self.debug() {
             eprintln!("[http] body {} bytes", body.len());
         }
-        Ok((status, body))
+        Ok((status, body, location))
     }
 
     fn get_once(&self, url: &str, want_bytes: bool) -> Result<(u16, Vec<u8>), String> {
@@ -172,14 +186,36 @@ impl Client {
         files: &[PathBuf],
         extra_headers: &[(&str, &str)],
     ) -> Result<(u16, Vec<u8>), String> {
+        let named: Vec<(String, PathBuf)> = files
+            .iter()
+            .map(|p| (file_field.to_string(), p.clone()))
+            .collect();
+        let (status, body, _) =
+            self.post_multipart_named(url, fields, &named, extra_headers, true)?;
+        Ok((status, body))
+    }
+
+    /// Multipart POST where each file can have its own field name (vichan uses
+    /// `file1`, `file2`, …). When `follow_redirects` is false the raw 3xx
+    /// response is returned together with its `Location` header (ureq drops
+    /// fragments from followed redirects, but vichan puts the new post number
+    /// in the fragment).
+    pub fn post_multipart_named(
+        &self,
+        url: &str,
+        fields: &[(String, String)],
+        files: &[(String, PathBuf)],
+        extra_headers: &[(&str, &str)],
+        follow_redirects: bool,
+    ) -> Result<(u16, Vec<u8>, Option<String>), String> {
         let mut form = Form::new();
         for (k, v) in fields {
             form = form.text(k.as_str(), v.as_str());
         }
-        for path in files {
+        for (field, path) in files {
             let part = ureq::unversioned::multipart::Part::file(path)
                 .map_err(|e| format!("{}: {}", path.display(), e))?;
-            form = form.part(file_field, part);
+            form = form.part(field.as_str(), part);
         }
         let mut req = self.agent.post(url);
         let cookie = self.cookie_for(url);
@@ -189,11 +225,14 @@ impl Client {
         for (k, v) in extra_headers {
             req = req.header(*k, *v);
         }
+        if !follow_redirects {
+            req = req.config().max_redirects(0).build();
+        }
         if self.debug() {
             eprintln!("[http] POST multipart {} cookie={}", url, cookie.is_some());
         }
         let resp = req.send(form).map_err(|e| e.to_string())?;
-        self.read_response(url, resp)
+        self.read_response_parts(url, resp)
     }
 
     /// Stream a (possibly large) file to `dst`, reporting progress as (got, total).

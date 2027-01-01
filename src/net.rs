@@ -51,7 +51,7 @@ pub(crate) fn make_client(cfg: &Config, site: &str) -> Result<(Client, SiteCfg),
 fn make_client_ex(
     cfg: &Config,
     site: &str,
-    seed_dvach_cookies: bool,
+    seed_site_cookies: bool,
 ) -> Result<(Client, SiteCfg), String> {
     let scfg = cfg
         .site_cfg(site)
@@ -68,7 +68,7 @@ fn make_client_ex(
     };
     let host = host_of(&scfg.base);
     let mut jar = Jar::load(&Config::cookies_path());
-    if scfg.need_cookie || (seed_dvach_cookies && scfg.kind == "dvach") {
+    if scfg.need_cookie || (seed_site_cookies && posting::supports_posting(&scfg)) {
         let pairs = cookies::load(&cfg.firefox_profile, &host);
         jar.seed_firefox(&host, &pairs);
     }
@@ -183,8 +183,10 @@ fn run_cmd(cfg: &Config, cmd: Cmd, ev: &Sender<Ev>) {
                             &keyboard_b64,
                             &target_indices,
                         )
+                    } else if posting::supports_posting(&scfg) {
+                        posting::post_lainchan(&http, &scfg, &board, thread, &text, &files)
                     } else {
-                        Err("posting is supported only for dvach".into())
+                        Err("posting is supported only for dvach and lainchan".into())
                     }
                 }
                 Err(e) => Err(e),
