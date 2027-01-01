@@ -4989,6 +4989,7 @@ fn draw_compose_modal(
         captcha_error,
         posting,
         captcha_line,
+        needs_captcha,
     ) = match &app.compose_modal {
         Some(m) => (
             m.board.clone(),
@@ -5009,6 +5010,7 @@ fn draw_compose_modal(
                 .as_ref()
                 .map(|t| t.join(" "))
                 .unwrap_or_default(),
+            m.needs_captcha,
         ),
         None => return,
     };
@@ -5121,21 +5123,132 @@ fn draw_compose_modal(
         y += he as f32 + 3.0;
     }
     // ---- captcha ----
-    if let Some((req, kb_len)) = captcha {
-        let head = tr(lang, "капча (впишите номера в :captcha)");
-        let (_, hh) = app.texts.put(
-            engine,
-            &fonts.small,
-            &head,
-            cx,
-            y,
-            theme.main,
-            inner_w as i32,
-        );
-        y += hh as f32 + 2.0;
-        if !captcha_error.is_empty() {
+    if needs_captcha {
+        if let Some((req, kb_len)) = captcha {
+            let head = tr(lang, "капча (впишите номера в :captcha)");
+            let (_, hh) = app.texts.put(
+                engine,
+                &fonts.small,
+                &head,
+                cx,
+                y,
+                theme.main,
+                inner_w as i32,
+            );
+            y += hh as f32 + 2.0;
+            if !captcha_error.is_empty() {
+                let line = tf(lang, "капча: {error}", &[("error", &captcha_error)]);
+                let (_, hce) = app.texts.put(
+                    engine,
+                    &fonts.small,
+                    &line,
+                    cx,
+                    y,
+                    theme.main,
+                    inner_w as i32,
+                );
+                y += hce as f32 + 2.0;
+            }
+            // challenge picture (300x100), scaled to fit
+            let img_key = captcha_img_key(req);
+            let ch = if let Some(tex) = app.images.get(&img_key) {
+                let q = tex.query();
+                let iw = q.width.max(1) as f32;
+                let ih = q.height.max(1) as f32;
+                let max_w = inner_w.min(540.0);
+                let max_h = (inner_w / 3.0).min(120.0);
+                let sc = (max_w / iw).min(max_h / ih);
+                let cw = iw * sc;
+                let ch = ih * sc;
+                let ix = cx + (inner_w - cw) * 0.5;
+                let _ = canvas.copy(tex, None, FRect::new(ix, y, cw, ch));
+                ch
+            } else {
+                let cw = inner_w.min(420.0);
+                let ch = 42.0;
+                canvas.set_blend_mode(BlendMode::Blend);
+                canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
+                let _ = canvas.fill_rect(FRect::new(cx, y, cw, ch));
+                canvas.set_blend_mode(BlendMode::None);
+                app.texts.put(
+                    engine,
+                    &fonts.small,
+                    tr(lang, "капча загружается…"),
+                    cx + 6.0,
+                    y + 12.0,
+                    theme.sub,
+                    -1,
+                );
+                ch
+            };
+            y += ch + 5.0;
+            // 8 numbered icons in one row
+            if kb_len > 0 {
+                let gap = 4.0f32;
+                let cell_w =
+                    ((inner_w - gap * (kb_len as f32 - 1.0)) / kb_len as f32).clamp(18.0, 72.0);
+                let icon_h = cell_w * 43.0 / 50.0;
+                let row_w = cell_w * kb_len as f32 + gap * (kb_len as f32 - 1.0);
+                let start_x = cx + (inner_w - row_w) * 0.5;
+                for i in 0..kb_len {
+                    let ix = start_x + i as f32 * (cell_w + gap);
+                    let key = captcha_kb_key(req, i);
+                    if let Some(tex) = app.images.get(&key) {
+                        let q = tex.query();
+                        let iw = q.width.max(1) as f32;
+                        let ih = q.height.max(1) as f32;
+                        let sc = (cell_w / iw).min(icon_h / ih);
+                        let dw = iw * sc;
+                        let dh = ih * sc;
+                        let _ = canvas.copy(
+                            tex,
+                            None,
+                            FRect::new(ix + (cell_w - dw) * 0.5, y + (icon_h - dh) * 0.5, dw, dh),
+                        );
+                    } else {
+                        canvas.set_blend_mode(BlendMode::Blend);
+                        canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
+                        let _ = canvas.fill_rect(FRect::new(ix, y, cell_w, icon_h));
+                        canvas.set_blend_mode(BlendMode::None);
+                    }
+                    let label = (i + 1).to_string();
+                    let (tw, th) = measure_text(app, engine, &fonts.small, &label, -1);
+                    app.texts.put(
+                        engine,
+                        &fonts.small,
+                        &label,
+                        ix + (cell_w - tw as f32) * 0.5,
+                        y + icon_h + 1.0,
+                        theme.text,
+                        -1,
+                    );
+                    let _ = th;
+                }
+                y += icon_h + app.m_small + 4.0;
+            }
+            if !captcha_line.is_empty() {
+                let line = tf(lang, "капча в файле: {line}", &[("line", &captcha_line)]);
+                let line = fit_text_local(engine, &fonts.small, &line, inner_w);
+                let (_, hc) = app
+                    .texts
+                    .put(engine, &fonts.small, &line, cx, y, theme.sub, -1);
+                y += hc as f32 + 2.0;
+            }
+            y += 4.0;
+        } else if captcha_error.is_empty() {
+            let (_, hl) = app.texts.put(
+                engine,
+                &fonts.small,
+                tr(lang, "капча загружается…"),
+                cx,
+                y,
+                theme.sub,
+                inner_w as i32,
+            );
+            y += hl as f32 + 4.0;
+        } else {
             let line = tf(lang, "капча: {error}", &[("error", &captcha_error)]);
-            let (_, hce) = app.texts.put(
+            let (_, he) = app.texts.put(
                 engine,
                 &fonts.small,
                 &line,
@@ -5144,117 +5257,8 @@ fn draw_compose_modal(
                 theme.main,
                 inner_w as i32,
             );
-            y += hce as f32 + 2.0;
+            y += he as f32 + 4.0;
         }
-        // challenge picture (300x100), scaled to fit
-        let img_key = captcha_img_key(req);
-        let ch = if let Some(tex) = app.images.get(&img_key) {
-            let q = tex.query();
-            let iw = q.width.max(1) as f32;
-            let ih = q.height.max(1) as f32;
-            let max_w = inner_w.min(540.0);
-            let max_h = (inner_w / 3.0).min(120.0);
-            let sc = (max_w / iw).min(max_h / ih);
-            let cw = iw * sc;
-            let ch = ih * sc;
-            let ix = cx + (inner_w - cw) * 0.5;
-            let _ = canvas.copy(tex, None, FRect::new(ix, y, cw, ch));
-            ch
-        } else {
-            let cw = inner_w.min(420.0);
-            let ch = 42.0;
-            canvas.set_blend_mode(BlendMode::Blend);
-            canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
-            let _ = canvas.fill_rect(FRect::new(cx, y, cw, ch));
-            canvas.set_blend_mode(BlendMode::None);
-            app.texts.put(
-                engine,
-                &fonts.small,
-                tr(lang, "капча загружается…"),
-                cx + 6.0,
-                y + 12.0,
-                theme.sub,
-                -1,
-            );
-            ch
-        };
-        y += ch + 5.0;
-        // 8 numbered icons in one row
-        if kb_len > 0 {
-            let gap = 4.0f32;
-            let cell_w =
-                ((inner_w - gap * (kb_len as f32 - 1.0)) / kb_len as f32).clamp(18.0, 72.0);
-            let icon_h = cell_w * 43.0 / 50.0;
-            let row_w = cell_w * kb_len as f32 + gap * (kb_len as f32 - 1.0);
-            let start_x = cx + (inner_w - row_w) * 0.5;
-            for i in 0..kb_len {
-                let ix = start_x + i as f32 * (cell_w + gap);
-                let key = captcha_kb_key(req, i);
-                if let Some(tex) = app.images.get(&key) {
-                    let q = tex.query();
-                    let iw = q.width.max(1) as f32;
-                    let ih = q.height.max(1) as f32;
-                    let sc = (cell_w / iw).min(icon_h / ih);
-                    let dw = iw * sc;
-                    let dh = ih * sc;
-                    let _ = canvas.copy(
-                        tex,
-                        None,
-                        FRect::new(ix + (cell_w - dw) * 0.5, y + (icon_h - dh) * 0.5, dw, dh),
-                    );
-                } else {
-                    canvas.set_blend_mode(BlendMode::Blend);
-                    canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
-                    let _ = canvas.fill_rect(FRect::new(ix, y, cell_w, icon_h));
-                    canvas.set_blend_mode(BlendMode::None);
-                }
-                let label = (i + 1).to_string();
-                let (tw, th) = measure_text(app, engine, &fonts.small, &label, -1);
-                app.texts.put(
-                    engine,
-                    &fonts.small,
-                    &label,
-                    ix + (cell_w - tw as f32) * 0.5,
-                    y + icon_h + 1.0,
-                    theme.text,
-                    -1,
-                );
-                let _ = th;
-            }
-            y += icon_h + app.m_small + 4.0;
-        }
-        if !captcha_line.is_empty() {
-            let line = tf(lang, "капча в файле: {line}", &[("line", &captcha_line)]);
-            let line = fit_text_local(engine, &fonts.small, &line, inner_w);
-            let (_, hc) = app
-                .texts
-                .put(engine, &fonts.small, &line, cx, y, theme.sub, -1);
-            y += hc as f32 + 2.0;
-        }
-        y += 4.0;
-    } else if captcha_error.is_empty() {
-        let (_, hl) = app.texts.put(
-            engine,
-            &fonts.small,
-            tr(lang, "капча загружается…"),
-            cx,
-            y,
-            theme.sub,
-            inner_w as i32,
-        );
-        y += hl as f32 + 4.0;
-    } else {
-        let line = tf(lang, "капча: {error}", &[("error", &captcha_error)]);
-        let (_, he) = app.texts.put(
-            engine,
-            &fonts.small,
-            &line,
-            cx,
-            y,
-            theme.main,
-            inner_w as i32,
-        );
-        y += he as f32 + 4.0;
     }
     let hint = tr(
         lang,
