@@ -5704,6 +5704,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
         .position(0, 0)
         .resizable()
         .build()?;
+    video.text_input().start(&window);
     let mut canvas = window.into_canvas();
     let tc = canvas.texture_creator();
     let ttfctx = ttf::init()?;
@@ -5870,11 +5871,11 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                 } => {
                     app.mouse_active = false;
                     if app.editing.is_some() {
-                        handle_edit_key(&mut app, k, keymod);
+                        handle_edit_key(&mut app, k);
                         continue;
                     }
                     if app.cmdline.is_some() {
-                        handle_cmd_key(&mut app, k, keymod);
+                        handle_cmd_key(&mut app, k);
                         continue;
                     }
                     if app.compose_modal.is_some() {
@@ -6389,6 +6390,12 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                 Event::TextInput { text, .. } => {
                     if let Some(buf) = app.editing.as_mut() {
                         buf.push_str(&text);
+                    } else if let Some(buf) = app.cmdline.as_mut() {
+                        // the key that opened the command line (`:` / Shift+`;`)
+                        // also produces a TextInput event for its own character
+                        if !(buf.is_empty() && text == ":") {
+                            buf.push_str(&text);
+                        }
                     }
                 }
                 _ => {}
@@ -7591,8 +7598,7 @@ fn handle_mouse_wheel(app: &mut App, dy: f32) {
     }
 }
 
-fn handle_edit_key(app: &mut App, k: Keycode, keymod: Mod) {
-    let shift = keymod.contains(Mod::LSHIFTMOD);
+fn handle_edit_key(app: &mut App, k: Keycode) {
     match k {
         Keycode::Return => {
             if let Some(buf) = app.editing.take() {
@@ -7613,23 +7619,11 @@ fn handle_edit_key(app: &mut App, k: Keycode, keymod: Mod) {
                 buf.pop();
             }
         }
-        Keycode::Space => {
-            if let Some(buf) = app.editing.as_mut() {
-                buf.push(' ');
-            }
-        }
-        _ => {
-            if let Some(ch) = keycode_char(k, shift) {
-                if let Some(buf) = app.editing.as_mut() {
-                    buf.push(ch);
-                }
-            }
-        }
+        _ => {}
     }
 }
 
-fn handle_cmd_key(app: &mut App, k: Keycode, keymod: Mod) {
-    let shift = keymod.contains(Mod::LSHIFTMOD);
+fn handle_cmd_key(app: &mut App, k: Keycode) {
     match k {
         Keycode::Return => {
             let line = app.cmdline.take().unwrap_or_default();
@@ -7641,18 +7635,7 @@ fn handle_cmd_key(app: &mut App, k: Keycode, keymod: Mod) {
                 b.pop();
             }
         }
-        Keycode::Space => {
-            if let Some(b) = app.cmdline.as_mut() {
-                b.push(' ');
-            }
-        }
-        _ => {
-            if let Some(ch) = keycode_char(k, shift) {
-                if let Some(b) = app.cmdline.as_mut() {
-                    b.push(ch);
-                }
-            }
-        }
+        _ => {}
     }
 }
 
@@ -7729,98 +7712,6 @@ fn exec_cmd(app: &mut App, line: &str) {
             app.status = tf(app.lang, "неизвестная команда: {line}", &[("line", &line)]);
         }
     }
-}
-
-fn keycode_char(k: Keycode, shift: bool) -> Option<char> {
-    use Keycode::*;
-    let c = match k {
-        A => 'a',
-        B => 'b',
-        C => 'c',
-        D => 'd',
-        E => 'e',
-        F => 'f',
-        G => 'g',
-        H => 'h',
-        I => 'i',
-        J => 'j',
-        K => 'k',
-        L => 'l',
-        M => 'm',
-        N => 'n',
-        O => 'o',
-        P => 'p',
-        Q => 'q',
-        R => 'r',
-        S => 's',
-        T => 't',
-        U => 'u',
-        V => 'v',
-        W => 'w',
-        X => 'x',
-        Y => 'y',
-        Z => 'z',
-        _0 => '0',
-        _1 => '1',
-        _2 => '2',
-        _3 => '3',
-        _4 => '4',
-        _5 => '5',
-        _6 => '6',
-        _7 => '7',
-        _8 => '8',
-        _9 => '9',
-        Slash => {
-            if shift {
-                '?'
-            } else {
-                '/'
-            }
-        }
-        Period => {
-            if shift {
-                '>'
-            } else {
-                '.'
-            }
-        }
-        Minus => {
-            if shift {
-                '_'
-            } else {
-                '-'
-            }
-        }
-        Colon => ':',
-        Semicolon => {
-            if shift {
-                ':'
-            } else {
-                ';'
-            }
-        }
-        Comma => {
-            if shift {
-                '<'
-            } else {
-                ','
-            }
-        }
-        Underscore => '_',
-        Ampersand => '&',
-        Question => '?',
-        Equals => '=',
-        LeftBracket => '[',
-        RightBracket => ']',
-        Backslash => '\\',
-        Grave => '`',
-        _ => return None,
-    };
-    Some(if shift && c.is_ascii_alphabetic() {
-        c.to_ascii_uppercase()
-    } else {
-        c
-    })
 }
 
 #[cfg(test)]

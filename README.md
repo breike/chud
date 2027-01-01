@@ -120,7 +120,8 @@ the error text plus hints (check the proxy / Firefox profile in `s`, retry with
 `r`, switch the site with `:set site <site>`). The bottom line carries nothing
 superfluous: at startup it shows the short status "choose a site", afterwards
 only the result of the last action; pressing `:` turns it into the command line,
-and editing a settings field shows the value there. The full hotkey/command
+and editing a settings field shows the value there. Text entry goes through SDL
+text input, so Shift and the active keyboard layout work (`Shift+[` gives `{`). The full hotkey/command
 reference lives only in the `?` / `:help` modal. The right corner of the bottom
 line has a short "? — help" reminder (skipped when the window is too narrow).
 The header and site rows are truncated by measured width with "…", so nothing
