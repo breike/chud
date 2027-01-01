@@ -66,6 +66,9 @@ chud
 A debug build without optimizations is `cargo build` →
 `target/debug/chud`.
 
+On Arch Linux a `PKGBUILD` is provided in `packaging/archlinux/`; build and
+install the package from there with `makepkg -si`.
+
 ## Command-line mode
 
 A network smoke test that prints the parsed result and exits without opening a

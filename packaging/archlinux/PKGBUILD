@@ -1,0 +1,42 @@
+# Maintainer: breike <eike.beyer@yandex.ru>
+
+pkgname=chud
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Imageboard reader in Rust + SDL3 (4chan, dvach, vichan)"
+arch=('x86_64')
+url="https://github.com/breike/chud"
+license=('unknown')
+depends=('sdl3' 'sdl3_ttf' 'sdl3_image' 'glibc' 'gcc-libs')
+optdepends=(
+  'xclip: copy images to the clipboard'
+  'mpv: video playback'
+  'fontconfig: font discovery and the font picker'
+  'firefox: import cookies for Cloudflare-protected sites'
+)
+makedepends=('cargo' 'rust')
+source=("git+https://github.com/breike/chud.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/$pkgname"
+  printf '%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd "$srcdir/$pkgname"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  cargo build --frozen --release --locked
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 PLAN.md "$pkgdir/usr/share/doc/$pkgname/PLAN.md"
+  install -Dm644 docs/themes.gif "$pkgdir/usr/share/doc/$pkgname/themes.gif"
+}
