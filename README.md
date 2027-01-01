@@ -390,7 +390,7 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
   The archive usually keeps only previews (`media_link` is null, the remote link
   redirects to the dead 4chan CDN), so archived posts show their thumbnails as
   images; `greentext` links are parsed as quotes with post refs.
-* **dvach** — `2ch.su` (also `2ch.org`) directly; files redirect to `2ch.su` (redirects are followed).
+* **dvach** — `2ch.su` (also `2ch.org`) directly; files redirect to `2ch.su` (redirects are followed). `/test/` is missing from the mobile boards API, so it is appended to the board list by hand.
 * **lainchan** — `vichan_a`, inline files (`tim`/`ext`), thumbs
   `/{board}/thumb/{tim}.png`.
 * **leftypol** — `vichan_a`, files in `files[]` with ready `file_path`/`thumb_path`

@@ -34,7 +34,8 @@ Site endpoints (verified live from this machine):
   File fields sit inline in the post (`tim`, `ext`, `filename`, `fsize`, `w`, `h`,
   `tn_w`, `tn_h`, `md5`); thumb `https://i.4cdn.org/{board}/{tim}s.jpg`,
   src `https://i.4cdn.org/{board}/{tim}{ext}`.
-* **dvach (makaba)** — `2ch.su` (or `2ch.org`) directly; `/api/mobile/v2/boards`,
+* **dvach (makaba)** — `2ch.su` (or `2ch.org`) directly; `/api/mobile/v2/boards`
+  (plus the hardcoded `/test/` board, which that API omits),
   `/{board}/catalog.json` (`threads[]`), `/{board}/index.json`,
   `/{board}/res/{no}.json` (`threads[0].posts[]`). Files:
   `files[{name,path,thumbnail,size,type,width,height,md5,duration}]` with relative

@@ -564,6 +564,17 @@ impl Site for Dvach {
                 });
             }
         }
+        // The mobile boards API is not exhaustive: /test/ exists as a web board
+        // but is absent from the list, so keep it available for reading/posting.
+        for (uri, title) in [("test", "test")] {
+            if !out.iter().any(|b| b.uri == uri) {
+                out.push(Board {
+                    uri: uri.to_string(),
+                    title: title.to_string(),
+                    category: String::new(),
+                });
+            }
+        }
         Ok(out)
     }
 
