@@ -5,10 +5,12 @@ mod http;
 mod i18n;
 mod model;
 mod net;
+mod posting;
 mod sites;
 mod theme;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
@@ -368,6 +370,562 @@ impl SaveModal {
     }
 }
 
+/// Signal lines left by the user in the compose temp file.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ComposeSignal {
+    Send,
+    Cancel,
+}
+
+/// What the compose temp file currently means: plain post text, attached files
+/// (from `file://...` tokens), the `:captcha` answer tokens and an optional
+/// `:send` / `:cancel` signal line.
+#[derive(Clone, Debug, Default)]
+struct ComposeParsed {
+    signal: Option<ComposeSignal>,
+    text: String,
+    files: Vec<std::path::PathBuf>,
+    captcha: Option<Vec<String>>,
+}
+
+/// The generated captcha shown in the composer window. Its PNGs live in the
+/// shared texture cache under keys derived from `req`.
+struct CaptchaView {
+    req: u64,
+    id: String,
+    challenge: posting::CaptchaChallenge,
+    keyboard_b64: Vec<String>,
+}
+
+static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+fn next_req_id() -> u64 {
+    REQ_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+fn captcha_img_key(req: u64) -> String {
+    format!("captcha://{}/image", req)
+}
+fn captcha_kb_key(req: u64, i: usize) -> String {
+    format!("captcha://{}/kb/{}", req, i)
+}
+
+/// A post being written in an external editor: chud polls `path` until the file
+/// contains a `:send` line, a `:cancel` line, or is deleted.
+struct ComposeModal {
+    board: String,
+    /// 0 = new thread, otherwise the thread number to reply to.
+    thread: u64,
+    path: std::path::PathBuf,
+    raw: String,
+    parsed: ComposeParsed,
+    last_check: std::time::Instant,
+    /// raw file contents for which `:send` was already tried (avoids retrying a broken file)
+    last_handled: Option<String>,
+    error: String,
+    child: Option<std::process::Child>,
+    /// request id of the captcha currently being loaded / shown
+    captcha_req: u64,
+    captcha: Option<CaptchaView>,
+    captcha_error: String,
+    /// true while the background worker is solving the captcha and posting
+    posting: bool,
+    /// request id of the in-flight post
+    post_req: u64,
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let h = (b[i + 1] as char).to_digit(16);
+            let l = (b[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (h, l) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Turn the part after `file://` into a local path. Absolute file URLs look
+/// like `file:///path` (token starts with `/`); `file://localhost/path` works too.
+fn file_url_to_path(token: &str) -> Option<std::path::PathBuf> {
+    let rest = if let Some(r) = token.strip_prefix("localhost/") {
+        format!("/{}", r)
+    } else if let Some(r) = token.strip_prefix("localhost") {
+        r.to_string()
+    } else {
+        token.to_string()
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(&rest);
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(decoded))
+    }
+}
+
+/// Remove every `file://...` token from one line, returning the cleaned line and
+/// the local paths. Removed tokens leave no double spaces behind.
+fn strip_file_refs(line: &str) -> (String, Vec<std::path::PathBuf>) {
+    let mut out = String::new();
+    let mut files = Vec::new();
+    let mut rest = line;
+    while let Some(pos) = rest.find("file://") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 7..];
+        let end = after
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(after.len());
+        let token = &after[..end];
+        if let Some(p) = file_url_to_path(token) {
+            files.push(p);
+        }
+        let tail = after[end..].trim_start_matches(|c: char| c == ' ' || c == '\t');
+        if !tail.is_empty() && !out.trim().is_empty() {
+            while out.ends_with(' ') || out.ends_with('\t') {
+                out.pop();
+            }
+            out.push(' ');
+        } else {
+            while out.ends_with(' ') || out.ends_with('\t') {
+                out.pop();
+            }
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    (out.trim_end().to_string(), files)
+}
+
+/// Parse the compose temp file: drop `#chud` template/help lines, pick up the
+/// `:send` / `:cancel` command lines, pull out `file://` attachments and leave
+/// the clean post text.
+fn parse_compose_raw(raw: &str) -> ComposeParsed {
+    let mut parsed = ComposeParsed::default();
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("#chud") {
+            continue;
+        }
+        if lower == ":send" {
+            parsed.signal = Some(ComposeSignal::Send);
+            continue;
+        }
+        if lower == ":cancel" {
+            parsed.signal = Some(ComposeSignal::Cancel);
+            continue;
+        }
+        if lower == ":captcha" || lower.starts_with(":captcha ") || lower.starts_with(":captcha\t")
+        {
+            let rest = trimmed[":captcha".len()..].trim();
+            parsed.captcha = Some(rest.split_whitespace().map(|t| t.to_string()).collect());
+            continue;
+        }
+        let (clean, mut refs) = strip_file_refs(line);
+        parsed.files.append(&mut refs);
+        if clean.trim().is_empty() && !line.trim().is_empty() {
+            continue;
+        }
+        lines.push(clean);
+    }
+    while lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+    while lines.first().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        lines.remove(0);
+    }
+    parsed.text = lines.join("\n");
+    parsed
+}
+
+/// Resolve the editor command: `editor_cmd` setting, else $VISUAL, else $EDITOR,
+/// else `vi`. The temp file path replaces `{file}` or is appended as the last arg.
+fn editor_argv(cmd: &str, path: &std::path::Path) -> (String, Vec<String>) {
+    let mut raw = cmd.trim().to_string();
+    if raw.is_empty() {
+        for key in ["VISUAL", "EDITOR"] {
+            if let Ok(v) = std::env::var(key) {
+                if !v.trim().is_empty() {
+                    raw = v.trim().to_string();
+                    break;
+                }
+            }
+        }
+    }
+    if raw.is_empty() {
+        raw = "vi".into();
+    }
+    let p = path.to_string_lossy().to_string();
+    let has_file = raw.contains("{file}");
+    let mut parts: Vec<String> = raw
+        .split_whitespace()
+        .map(|t| t.replace("{file}", &p))
+        .collect();
+    if parts.is_empty() {
+        parts.push("vi".into());
+    }
+    let prog = parts.remove(0);
+    if !has_file {
+        parts.push(p);
+    }
+    (prog, parts)
+}
+
+fn editor_display(cmd: &str) -> String {
+    let t = cmd.trim();
+    if !t.is_empty() {
+        return t.split_whitespace().next().unwrap_or("vi").to_string();
+    }
+    for key in ["VISUAL", "EDITOR"] {
+        if let Ok(v) = std::env::var(key) {
+            if let Some(first) = v.split_whitespace().next() {
+                return first.to_string();
+            }
+        }
+    }
+    "vi".into()
+}
+
+fn compose_template(lang: Lang) -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n:captcha ? ? ? ?\n",
+        tr(
+            lang,
+            "#chud: напишите пост ниже; file:///путь/к/файлу прикрепит файл и будет убран из текста"
+        ),
+        tr(
+            lang,
+            "#chud: чтобы отправить, оставьте в конце отдельную строку :send"
+        ),
+        tr(
+            lang,
+            "#chud: чтобы отменить, оставьте отдельную строку :cancel или удалите этот файл"
+        ),
+        tr(
+            lang,
+            "#chud: капча показана в окне chud: фигуры на картинке и 8 пронумерованных иконок"
+        ),
+        tr(
+            lang,
+            "#chud: в строке :captcha вместо ? впишите номера иконок (1-8), подходящих к фигурам на картинке"
+        ),
+        tr(
+            lang,
+            "#chud: если нужной фигуры нет среди иконок, впишите -1 (универсальный токен «нет»)"
+        ),
+        tr(
+            lang,
+            "#chud: порядок фигур не важен; :send отправит пост после проверки капчи"
+        )
+    )
+}
+
+fn new_compose_path() -> std::path::PathBuf {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("chud-post-{}-{}.txt", std::process::id(), ts))
+}
+
+fn open_compose(app: &mut App) {
+    if app.sites_view || app.board.as_deref().unwrap_or("").is_empty() {
+        app.status = tr(app.lang, "сначала откройте доску или тред").into();
+        return;
+    }
+    let kind = app
+        .cfg
+        .site_cfg(&app.site)
+        .map(|s| s.kind.as_str())
+        .unwrap_or("");
+    if kind != "dvach" {
+        app.status = tr(
+            app.lang,
+            "отправка постов пока поддерживается только на dvach",
+        )
+        .into();
+        return;
+    }
+    let board = app.board.clone().unwrap_or_default();
+    let thread = app.thread.as_ref().map(|t| t.no).unwrap_or(0);
+    let path = new_compose_path();
+    let raw = compose_template(app.lang);
+    if let Err(e) = std::fs::write(&path, &raw) {
+        app.status = tf(
+            app.lang,
+            "не удалось создать временный файл поста: {e}",
+            &[("e", &e.to_string())],
+        );
+        return;
+    }
+    let (prog, args) = editor_argv(&app.cfg.editor_cmd, &path);
+    let child = match std::process::Command::new(&prog).args(&args).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            app.status = tf(
+                app.lang,
+                "не удалось запустить редактор {editor}: {e}",
+                &[("editor", &prog), ("e", &e.to_string())],
+            );
+            return;
+        }
+    };
+    let parsed = parse_compose_raw(&raw);
+    app.status = tf(
+        app.lang,
+        "редактор открыт: {path}",
+        &[("path", &path.display().to_string())],
+    );
+    app.compose_modal = Some(ComposeModal {
+        board,
+        thread,
+        path,
+        raw,
+        parsed,
+        last_check: std::time::Instant::now(),
+        last_handled: None,
+        error: String::new(),
+        child: Some(child),
+        captcha_req: 0,
+        captcha: None,
+        captcha_error: String::new(),
+        posting: false,
+        post_req: 0,
+    });
+    request_captcha(app);
+}
+
+/// Ask the network worker for a fresh emoji captcha and show it in the composer.
+fn request_captcha(app: &mut App) {
+    let site = app.site.clone();
+    let Some(m) = app.compose_modal.as_mut() else {
+        return;
+    };
+    let req = next_req_id();
+    m.captcha_req = req;
+    m.captcha = None;
+    m.captcha_error.clear();
+    let _ = app.cmd_tx.send(Cmd::CaptchaStart { req, site });
+}
+
+fn close_compose_files(m: &mut ComposeModal) {
+    let _ = std::fs::remove_file(&m.path);
+    if let Some(mut c) = m.child.take() {
+        if matches!(c.try_wait(), Ok(None)) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+fn cancel_compose(app: &mut App) {
+    if let Some(mut m) = app.compose_modal.take() {
+        close_compose_files(&mut m);
+    }
+    app.status = tr(app.lang, "отправка отменена").into();
+}
+
+/// Result of reading the `:captcha` line of the compose temp file.
+enum CaptchaAnswer {
+    Ready(Vec<usize>),
+    /// At least one selected shape is marked absent (`-1`): ask for a fresh captcha.
+    Missing,
+    Invalid(String),
+}
+
+fn parse_captcha_answer(lang: Lang, tokens: &[String], kb_len: usize) -> CaptchaAnswer {
+    if tokens.is_empty() {
+        return CaptchaAnswer::Invalid(
+            tr(
+                lang,
+                "капча: в строке :captcha нужно 4 токена (номера иконок 1-8 или -1)",
+            )
+            .into(),
+        );
+    }
+    if tokens.len() != 4 {
+        return CaptchaAnswer::Invalid(tf(
+            lang,
+            "капча: в строке :captcha нужно 4 токена, сейчас {n}",
+            &[("n", &tokens.len().to_string())],
+        ));
+    }
+    let mut indices = Vec::new();
+    let mut missing = false;
+    for tok in tokens {
+        if tok == "?" {
+            return CaptchaAnswer::Invalid(
+                tr(
+                    lang,
+                    "капча: замените ? в строке :captcha номерами иконок (1-8) или -1",
+                )
+                .into(),
+            );
+        }
+        if tok == "-1" {
+            missing = true;
+            continue;
+        }
+        let n: usize = match tok.parse() {
+            Ok(n) => n,
+            Err(_) => {
+                return CaptchaAnswer::Invalid(tf(
+                    lang,
+                    "капча: нужен номер иконки от 1 до {max} или -1, а не {token}",
+                    &[("max", &kb_len.to_string()), ("token", tok)],
+                ))
+            }
+        };
+        if n < 1 || n > kb_len {
+            return CaptchaAnswer::Invalid(tf(
+                lang,
+                "капча: нужен номер иконки от 1 до {max} или -1, а не {token}",
+                &[("max", &kb_len.to_string()), ("token", tok)],
+            ));
+        }
+        indices.push(n - 1);
+    }
+    if missing {
+        return CaptchaAnswer::Missing;
+    }
+    if indices.is_empty() {
+        return CaptchaAnswer::Invalid(tr(lang, "капча: не выбрано ни одной иконки").into());
+    }
+    CaptchaAnswer::Ready(indices)
+}
+
+/// Poll the compose temp file (about 5 times a second) while the external editor
+/// writes it: update the preview, and act when `:send`, `:cancel` or deletion appears.
+fn poll_compose(app: &mut App) {
+    let Some(m) = app.compose_modal.as_mut() else {
+        return;
+    };
+    if m.last_check.elapsed() < std::time::Duration::from_millis(200) {
+        return;
+    }
+    m.last_check = std::time::Instant::now();
+    if m.posting {
+        return;
+    }
+    if let Some(c) = m.child.as_mut() {
+        if matches!(c.try_wait(), Ok(Some(_))) {
+            m.child = None;
+        }
+    }
+    let raw = match std::fs::read_to_string(&m.path) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            cancel_compose(app);
+            return;
+        }
+        Err(e) => {
+            m.error = tf(
+                app.lang,
+                "не удалось прочитать файл поста: {e}",
+                &[("e", &e.to_string())],
+            );
+            return;
+        }
+    };
+    if raw != m.raw {
+        m.raw = raw;
+        m.parsed = parse_compose_raw(&m.raw);
+        m.error.clear();
+    }
+    match m.parsed.signal {
+        Some(ComposeSignal::Cancel) => {
+            cancel_compose(app);
+        }
+        Some(ComposeSignal::Send) => {
+            if m.last_handled.as_deref() == Some(m.raw.as_str()) {
+                return;
+            }
+            let missing: Vec<String> = m
+                .parsed
+                .files
+                .iter()
+                .filter(|p| !p.is_file())
+                .map(|p| p.display().to_string())
+                .collect();
+            if !missing.is_empty() {
+                m.error = tf(
+                    app.lang,
+                    "файл не найден: {path}",
+                    &[("path", &missing.join(", "))],
+                );
+                m.last_handled = Some(m.raw.clone());
+                return;
+            }
+            let lang = app.lang;
+            let Some(cap) = m.captcha.as_ref() else {
+                m.error = if m.captcha_error.is_empty() {
+                    tr(lang, "капча ещё не загружена, подождите").into()
+                } else {
+                    tf(lang, "капча: {error}", &[("error", &m.captcha_error)])
+                };
+                m.last_handled = Some(m.raw.clone());
+                return;
+            };
+            let tokens = m.parsed.captcha.clone().unwrap_or_default();
+            match parse_captcha_answer(lang, &tokens, cap.keyboard_b64.len()) {
+                CaptchaAnswer::Invalid(msg) => {
+                    m.error = msg;
+                    m.last_handled = Some(m.raw.clone());
+                }
+                CaptchaAnswer::Missing => {
+                    m.error = tr(
+                        lang,
+                        "капча: есть -1; запрашиваю новую капчу — обновите строку :captcha и :send",
+                    )
+                    .into();
+                    m.last_handled = Some(m.raw.clone());
+                    request_captcha(app);
+                }
+                CaptchaAnswer::Ready(target_indices) => {
+                    let board = m.board.clone();
+                    let thread = m.thread;
+                    let text = m.parsed.text.clone();
+                    let files = m.parsed.files.clone();
+                    let captcha_id = cap.id.clone();
+                    let challenge = cap.challenge.clone();
+                    let keyboard_b64 = cap.keyboard_b64.clone();
+                    let req = next_req_id();
+                    m.posting = true;
+                    m.post_req = req;
+                    m.error.clear();
+                    m.last_handled = Some(m.raw.clone());
+                    let _ = app.cmd_tx.send(Cmd::Post {
+                        req,
+                        site: app.site.clone(),
+                        board,
+                        thread,
+                        text,
+                        files,
+                        captcha_id,
+                        challenge,
+                        keyboard_b64,
+                        target_indices,
+                    });
+                    app.status = tr(app.lang, "отправляю пост…").into();
+                }
+            }
+        }
+        None => {}
+    }
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Focus {
     List,
@@ -451,6 +1009,7 @@ struct App {
     attach: Option<AttachModal>,
     post_modal: Option<PostModal>,
     save_modal: Option<SaveModal>,
+    compose_modal: Option<ComposeModal>,
     /// SDL clipboard: `y` puts the thread/post link there as plain text
     clipboard: sdl3::clipboard::ClipboardUtil,
     /// modal layers underneath the open one (attach picker / post modal)
@@ -527,6 +1086,10 @@ const SETTING_HELP: &[(&str, &str)] = &[
         "player_cmd",
         "команда плеера, которую запускает Space/Enter в просмотре видео: по умолчанию mpv, путь к скачанному файлу дописывается в конец. Можно задать свои флаги и плеер (vlc --fullscreen), а также подстановки {file} и {name}",
     ),
+    (
+        "editor_cmd",
+        "команда редактора для написания постов (клавиша p): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
+    ),
 ];
 
 fn font_display(list: &[(String, String)], configured: &str, lang: Lang) -> String {
@@ -561,6 +1124,7 @@ fn settings_fields(app: &App) -> Vec<(String, String)> {
         ("user_agent".into(), cfg.user_agent.clone()),
         ("save_dir".into(), cfg.save_dir.clone()),
         ("player_cmd".into(), cfg.player_cmd.clone()),
+        ("editor_cmd".into(), cfg.editor_cmd.clone()),
     ]
 }
 
@@ -660,6 +1224,7 @@ fn apply_setting(app: &mut App, key: &str, val: &str) {
                 v.to_string()
             };
         }
+        "editor_cmd" | "editor" => app.cfg.editor_cmd = val.trim().to_string(),
         _ => {}
     }
 }
@@ -973,6 +1538,107 @@ impl App {
                                 self.viewer = None;
                                 restore_past(self);
                             }
+                        }
+                    }
+                }
+            }
+            Ev::Captcha(req, res) => {
+                let belongs = self
+                    .compose_modal
+                    .as_ref()
+                    .map(|m| m.captcha_req == req)
+                    .unwrap_or(false);
+                if !belongs {
+                    return;
+                }
+                match res {
+                    Ok(data) => {
+                        let posting::CaptchaData {
+                            id,
+                            challenge,
+                            image_png,
+                            keyboard_png,
+                            keyboard_b64,
+                        } = data;
+                        self.img_bytes.push((captcha_img_key(req), image_png));
+                        for (i, png) in keyboard_png.into_iter().enumerate() {
+                            self.img_bytes.push((captcha_kb_key(req, i), png));
+                        }
+                        if let Some(m) = self.compose_modal.as_mut() {
+                            m.captcha = Some(CaptchaView {
+                                req,
+                                id,
+                                challenge,
+                                keyboard_b64,
+                            });
+                            m.captcha_error.clear();
+                        }
+                        self.status =
+                            tr(self.lang, "капча загружена: впишите номера в файл и :send").into();
+                    }
+                    Err(e) => {
+                        if let Some(m) = self.compose_modal.as_mut() {
+                            m.captcha_error = e.clone();
+                        }
+                        self.status = tf(self.lang, "капча: {error}", &[("error", &e)]);
+                    }
+                }
+            }
+            Ev::Posted(req, res) => {
+                let belongs = self
+                    .compose_modal
+                    .as_ref()
+                    .map(|m| m.posting && m.post_req == req)
+                    .unwrap_or(false);
+                if !belongs {
+                    return;
+                }
+                let lang = self.lang;
+                match res {
+                    Ok(posting::PostOutcome::Posted { num, thread }) => {
+                        let (board, modal_thread) = match self.compose_modal.as_ref() {
+                            Some(m) => (m.board.clone(), m.thread),
+                            None => return,
+                        };
+                        if let Some(mut m) = self.compose_modal.take() {
+                            close_compose_files(&mut m);
+                        }
+                        self.status =
+                            tf(lang, "отправлено: пост №{no}", &[("no", &num.to_string())]);
+                        let follow = if thread > 0 { thread } else { modal_thread };
+                        if follow > 0 && self.board.as_deref() == Some(board.as_str()) {
+                            self.request_thread(follow);
+                        }
+                    }
+                    Ok(posting::PostOutcome::CaptchaRetry(reason)) => {
+                        request_captcha(self);
+                        if let Some(m) = self.compose_modal.as_mut() {
+                            m.posting = false;
+                            m.error = tf(
+                                lang,
+                                "капча не принята: {reason}; обновите строку :captcha и :send",
+                                &[("reason", &reason)],
+                            );
+                        }
+                        self.status =
+                            tr(lang, "капча обновлена: впишите новые номера в файл").into();
+                    }
+                    Ok(posting::PostOutcome::Failed(code, msg)) => {
+                        if let Some(m) = self.compose_modal.as_mut() {
+                            m.posting = false;
+                            let err = format!("{}: {}", code, msg);
+                            m.error = tf(
+                                lang,
+                                "не удалось отправить пост: {error}",
+                                &[("error", &err)],
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(m) = self.compose_modal.as_mut() {
+                            m.posting = false;
+                            m.error =
+                                tf(lang, "не удалось отправить пост: {error}", &[("error", &e)]);
                         }
                     }
                 }
@@ -2032,6 +2698,10 @@ const HELP_KEYS: &[(&str, &str)] = &[
         "открыть вложения и ответы выбранного поста (в треде)",
     ),
     (
+        "p",
+        "написать пост во внешнем редакторе (editor_cmd): в треде — ответ, в каталоге/борде — новый тред; file://... в тексте прикрепляет файл, :send отправляет, :cancel или удаление файла отменяет; в окне показана капча, её номера вписываются в строку :captcha (1-8, -1 — такой фигуры нет среди иконок; отправка пока только на dvach)",
+    ),
+    (
         "y",
         "скопировать ссылку: на тред (в каталоге — на выбранный тред) или на пост в открытой модалке поста",
     ),
@@ -2045,7 +2715,7 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("T / Shift-T", "следующая / предыдущая тема"),
     (
         "s",
-        "настройки: site, theme, font и lang (списки с предпросмотром), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd",
+        "настройки: site, theme, font и lang (списки с предпросмотром), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd, editor_cmd",
     ),
     (
         "?  или  :help",
@@ -2097,6 +2767,10 @@ const HELP_CMDS: &[(&str, &str)] = &[
     (
         ":set player_cmd <cmd>",
         "команда плеера для видео (по умолчанию mpv); путь к файлу дописывается в конец, поддерживаются {file} и {name}",
+    ),
+    (
+        ":set editor_cmd <cmd>",
+        "команда редактора для постов (пусто — $VISUAL, затем $EDITOR, иначе vi); путь к временному файлу дописывается в конец или подставляется вместо {file}",
     ),
     (
         ":set font <имя>",
@@ -4253,6 +4927,334 @@ fn fit_path_left(engine: &ttf::TextEngine, font: &ttf::Font, s: &str, max_w: f32
     "…".into()
 }
 
+fn draw_compose_modal(
+    app: &mut App,
+    engine: &ttf::TextEngine,
+    fonts: &Fonts,
+    canvas: &mut WindowCanvas,
+    w: f32,
+    h: f32,
+) {
+    let lang = app.lang;
+    let theme = app.theme();
+    let (
+        board,
+        thread,
+        path_disp,
+        text,
+        files,
+        error,
+        captcha,
+        captcha_error,
+        posting,
+        captcha_line,
+    ) = match &app.compose_modal {
+        Some(m) => (
+            m.board.clone(),
+            m.thread,
+            short_path(&m.path),
+            m.parsed.text.clone(),
+            m.parsed
+                .files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>(),
+            m.error.clone(),
+            m.captcha.as_ref().map(|c| (c.req, c.keyboard_b64.len())),
+            m.captcha_error.clone(),
+            m.posting,
+            m.parsed
+                .captcha
+                .as_ref()
+                .map(|t| t.join(" "))
+                .unwrap_or_default(),
+        ),
+        None => return,
+    };
+    let editor = editor_display(&app.cfg.editor_cmd);
+    let m = (w * 0.04).clamp(8.0, 48.0);
+    let pw = (w - m * 2.0).min(760.0).max(280.0);
+    let px = ((w - pw) / 2.0).max(0.0);
+    let pad = (pw * 0.03).clamp(10.0, 18.0);
+    let cx = px + pad;
+    let inner_w = (pw - pad * 2.0).max(120.0);
+    let ph = (h * 0.86).clamp(240.0, (h - 20.0).max(240.0));
+    let py = ((h - ph) / 2.0).max(0.0);
+
+    canvas.set_blend_mode(BlendMode::Blend);
+    canvas.set_draw_color(col_a(mix(theme.bg, 0x000000, 0.4), 195));
+    let _ = canvas.fill_rect(FRect::new(0.0, 0.0, w, h));
+    canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.6), 248));
+    let _ = canvas.fill_rect(FRect::new(px, py, pw, ph));
+    canvas.set_blend_mode(BlendMode::None);
+    canvas.set_draw_color(col_a(theme.main, 255));
+    let _ = canvas.fill_rect(FRect::new(px, py, pw, 1.0));
+    let _ = canvas.fill_rect(FRect::new(px, py + ph - 1.0, pw, 1.0));
+    let _ = canvas.fill_rect(FRect::new(px, py, 1.0, ph));
+    let _ = canvas.fill_rect(FRect::new(px + pw - 1.0, py, 1.0, ph));
+
+    app.texts.begin();
+    let title = if thread == 0 {
+        tf(lang, "Новый пост в /{board}/", &[("board", &board)])
+    } else {
+        tf(
+            lang,
+            "Ответ в /{board}/ · тред {thread}",
+            &[("board", &board), ("thread", &thread.to_string())],
+        )
+    };
+    let title = fit_text_local(engine, &fonts.bold, &title, inner_w);
+    let (_, th) = app
+        .texts
+        .put(engine, &fonts.bold, &title, cx, py + 10.0, theme.main, -1);
+    let mut y = py + 10.0 + th as f32 + 5.0;
+    canvas.set_draw_color(col_a(theme.sub, 110));
+    let _ = canvas.fill_rect(FRect::new(cx, y, inner_w, 1.0));
+    y += 8.0;
+    let info1 = tf(lang, "файл: {path}", &[("path", &path_disp)]);
+    let (_, h1) = app.texts.put(
+        engine,
+        &fonts.small,
+        &info1,
+        cx,
+        y,
+        theme.sub,
+        inner_w as i32,
+    );
+    y += h1 as f32 + 2.0;
+    let info2 = tf(lang, "редактор: {editor}", &[("editor", &editor)]);
+    let (_, h2) = app.texts.put(
+        engine,
+        &fonts.small,
+        &info2,
+        cx,
+        y,
+        theme.sub,
+        inner_w as i32,
+    );
+    y += h2 as f32 + 2.0;
+    if !files.is_empty() {
+        let fi = tf(lang, "вложения: {n}", &[("n", &files.len().to_string())]);
+        let (_, hf) = app
+            .texts
+            .put(engine, &fonts.small, &fi, cx, y, theme.main, inner_w as i32);
+        y += hf as f32;
+        for f in files.iter().take(2) {
+            let fl = fit_path_left(engine, &fonts.small, f, inner_w);
+            let (_, hfl) = app
+                .texts
+                .put(engine, &fonts.small, &fl, cx + 12.0, y, theme.sub, -1);
+            y += hfl as f32;
+        }
+        if files.len() > 2 {
+            let more = tf(lang, "… ещё {n}", &[("n", &(files.len() - 2).to_string())]);
+            let (_, hm) = app
+                .texts
+                .put(engine, &fonts.small, &more, cx + 12.0, y, theme.sub, -1);
+            y += hm as f32;
+        }
+        y += 3.0;
+    }
+    if posting {
+        let (_, hp) = app.texts.put(
+            engine,
+            &fonts.small,
+            tr(lang, "отправляю пост…"),
+            cx,
+            y,
+            theme.main,
+            inner_w as i32,
+        );
+        y += hp as f32 + 2.0;
+    }
+    if !error.is_empty() {
+        let (_, he) = app.texts.put(
+            engine,
+            &fonts.small,
+            &error,
+            cx,
+            y,
+            theme.main,
+            inner_w as i32,
+        );
+        y += he as f32 + 3.0;
+    }
+    // ---- captcha ----
+    if let Some((req, kb_len)) = captcha {
+        let head = tr(lang, "капча (впишите номера в :captcha)");
+        let (_, hh) = app.texts.put(
+            engine,
+            &fonts.small,
+            &head,
+            cx,
+            y,
+            theme.main,
+            inner_w as i32,
+        );
+        y += hh as f32 + 2.0;
+        if !captcha_error.is_empty() {
+            let line = tf(lang, "капча: {error}", &[("error", &captcha_error)]);
+            let (_, hce) = app.texts.put(
+                engine,
+                &fonts.small,
+                &line,
+                cx,
+                y,
+                theme.main,
+                inner_w as i32,
+            );
+            y += hce as f32 + 2.0;
+        }
+        // challenge picture (300x100), scaled to fit
+        let img_key = captcha_img_key(req);
+        let ch = if let Some(tex) = app.images.get(&img_key) {
+            let q = tex.query();
+            let iw = q.width.max(1) as f32;
+            let ih = q.height.max(1) as f32;
+            let max_w = inner_w.min(540.0);
+            let max_h = (inner_w / 3.0).min(120.0);
+            let sc = (max_w / iw).min(max_h / ih);
+            let cw = iw * sc;
+            let ch = ih * sc;
+            let ix = cx + (inner_w - cw) * 0.5;
+            let _ = canvas.copy(tex, None, FRect::new(ix, y, cw, ch));
+            ch
+        } else {
+            let cw = inner_w.min(420.0);
+            let ch = 42.0;
+            canvas.set_blend_mode(BlendMode::Blend);
+            canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
+            let _ = canvas.fill_rect(FRect::new(cx, y, cw, ch));
+            canvas.set_blend_mode(BlendMode::None);
+            app.texts.put(
+                engine,
+                &fonts.small,
+                tr(lang, "капча загружается…"),
+                cx + 6.0,
+                y + 12.0,
+                theme.sub,
+                -1,
+            );
+            ch
+        };
+        y += ch + 5.0;
+        // 8 numbered icons in one row
+        if kb_len > 0 {
+            let gap = 4.0f32;
+            let cell_w =
+                ((inner_w - gap * (kb_len as f32 - 1.0)) / kb_len as f32).clamp(18.0, 72.0);
+            let icon_h = cell_w * 43.0 / 50.0;
+            let row_w = cell_w * kb_len as f32 + gap * (kb_len as f32 - 1.0);
+            let start_x = cx + (inner_w - row_w) * 0.5;
+            for i in 0..kb_len {
+                let ix = start_x + i as f32 * (cell_w + gap);
+                let key = captcha_kb_key(req, i);
+                if let Some(tex) = app.images.get(&key) {
+                    let q = tex.query();
+                    let iw = q.width.max(1) as f32;
+                    let ih = q.height.max(1) as f32;
+                    let sc = (cell_w / iw).min(icon_h / ih);
+                    let dw = iw * sc;
+                    let dh = ih * sc;
+                    let _ = canvas.copy(
+                        tex,
+                        None,
+                        FRect::new(ix + (cell_w - dw) * 0.5, y + (icon_h - dh) * 0.5, dw, dh),
+                    );
+                } else {
+                    canvas.set_blend_mode(BlendMode::Blend);
+                    canvas.set_draw_color(col_a(mix(theme.bg, theme.sub_alt, 0.7), 210));
+                    let _ = canvas.fill_rect(FRect::new(ix, y, cell_w, icon_h));
+                    canvas.set_blend_mode(BlendMode::None);
+                }
+                let label = (i + 1).to_string();
+                let (tw, th) = measure_text(app, engine, &fonts.small, &label, -1);
+                app.texts.put(
+                    engine,
+                    &fonts.small,
+                    &label,
+                    ix + (cell_w - tw as f32) * 0.5,
+                    y + icon_h + 1.0,
+                    theme.text,
+                    -1,
+                );
+                let _ = th;
+            }
+            y += icon_h + app.m_small + 4.0;
+        }
+        if !captcha_line.is_empty() {
+            let line = tf(lang, "капча в файле: {line}", &[("line", &captcha_line)]);
+            let line = fit_text_local(engine, &fonts.small, &line, inner_w);
+            let (_, hc) = app
+                .texts
+                .put(engine, &fonts.small, &line, cx, y, theme.sub, -1);
+            y += hc as f32 + 2.0;
+        }
+        y += 4.0;
+    } else if captcha_error.is_empty() {
+        let (_, hl) = app.texts.put(
+            engine,
+            &fonts.small,
+            tr(lang, "капча загружается…"),
+            cx,
+            y,
+            theme.sub,
+            inner_w as i32,
+        );
+        y += hl as f32 + 4.0;
+    } else {
+        let line = tf(lang, "капча: {error}", &[("error", &captcha_error)]);
+        let (_, he) = app.texts.put(
+            engine,
+            &fonts.small,
+            &line,
+            cx,
+            y,
+            theme.main,
+            inner_w as i32,
+        );
+        y += he as f32 + 4.0;
+    }
+    let hint = tr(
+        lang,
+        ":send — отправить · :cancel — отменить · Esc — отмена",
+    );
+    let hint = fit_text_local(engine, &fonts.small, hint, inner_w);
+    let hint_y = py + ph - pad - app.m_small;
+    let preview_y = y;
+    let preview_h = (hint_y - 8.0 - preview_y).max(8.0);
+    canvas.set_clip_rect(Some(Rect::new(
+        cx as i32,
+        preview_y as i32,
+        inner_w as u32,
+        preview_h as u32,
+    )));
+    if text.trim().is_empty() {
+        app.texts.put(
+            engine,
+            &fonts.body,
+            tr(lang, "текст пуст"),
+            cx,
+            preview_y,
+            theme.sub,
+            inner_w as i32,
+        );
+    } else {
+        app.texts.put(
+            engine,
+            &fonts.body,
+            &text,
+            cx,
+            preview_y,
+            theme.text,
+            inner_w as i32,
+        );
+    }
+    canvas.set_clip_rect(None);
+    app.texts
+        .put(engine, &fonts.small, &hint, cx, hint_y, theme.sub, -1);
+}
+
 fn draw_save_modal(
     app: &mut App,
     engine: &ttf::TextEngine,
@@ -4770,6 +5772,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
         attach: None,
         post_modal: None,
         save_modal: None,
+        compose_modal: None,
         clipboard: video.clipboard(),
         modal_past: Vec::new(),
         ref_hits: Vec::new(),
@@ -4810,6 +5813,8 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
 
     let mut pump = sdl.event_pump()?;
     'run: loop {
+        // poll the external-editor compose file
+        poll_compose(&mut app);
         // drain network events
         while let Ok(ev) = app.ev_rx.try_recv() {
             app.handle_event(ev);
@@ -4874,6 +5879,13 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                     }
                     if app.cmdline.is_some() {
                         handle_cmd_key(&mut app, k, keymod);
+                        continue;
+                    }
+                    if app.compose_modal.is_some() {
+                        match k {
+                            Keycode::Escape => cancel_compose(&mut app),
+                            _ => {}
+                        }
                         continue;
                     }
                     if app.post_modal.is_some() {
@@ -5310,6 +6322,7 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
                             app.help_scroll = 0.0;
                         }
                         Keycode::I => open_post_attachments(&mut app),
+                        Keycode::P => open_compose(&mut app),
                         Keycode::Y => copy_thread_link(&mut app),
                         Keycode::T => {
                             if keymod.contains(Mod::LSHIFTMOD) {
@@ -5674,6 +6687,10 @@ fn run_gui(cfg: Config, link: Option<sites::ThreadLink>) -> Result<(), Box<dyn s
         if app.post_modal.is_some() {
             app.texts.begin();
             draw_post_modal(&mut app, &engine, &fonts, &mut canvas, w, h);
+        }
+        if app.compose_modal.is_some() {
+            app.texts.begin();
+            draw_compose_modal(&mut app, &engine, &fonts, &mut canvas, w, h);
         }
         if app.save_modal.is_some() {
             draw_save_modal(&mut app, &engine, &fonts, &mut canvas, w, h);
@@ -6388,6 +7405,9 @@ fn hit(rects: &[(f32, f32, f32, f32, usize)], x: f32, y: f32) -> Option<usize> {
 }
 
 fn handle_mouse_move(app: &mut App, x: f32, y: f32, moved: bool) {
+    if app.compose_modal.is_some() {
+        return;
+    }
     app.mouse = Some((x, y));
     if !moved {
         return;
@@ -6438,6 +7458,9 @@ fn handle_mouse_move(app: &mut App, x: f32, y: f32, moved: bool) {
 }
 
 fn handle_mouse_click(app: &mut App, x: f32, y: f32) {
+    if app.compose_modal.is_some() {
+        return;
+    }
     app.mouse = Some((x, y));
     app.mouse_active = true;
     if app.post_modal.is_some() {
@@ -6541,6 +7564,9 @@ fn handle_mouse_click(app: &mut App, x: f32, y: f32) {
 }
 
 fn handle_mouse_wheel(app: &mut App, dy: f32) {
+    if app.compose_modal.is_some() {
+        return;
+    }
     if std::env::var("CHUD_DEBUG").is_ok() {
         eprintln!(
             "[wheel] dy={} settings={} picker={}",
@@ -6855,6 +7881,82 @@ mod save_modal_tests {
         assert_eq!(gone.rows.len(), 2);
         assert_eq!(gone.rows[0], SaveRow::Here);
         assert_eq!(gone.rows[1], SaveRow::Up);
+    }
+}
+
+#[cfg(test)]
+mod compose_tests {
+    use super::*;
+
+    #[test]
+    fn parse_strips_service_lines_signals_and_file_refs() {
+        let raw = "#chud: help line\nHello, anon! file:///tmp/cat.png tail\n\nfile://localhost/tmp/a%20b.jpg\n:send\n";
+        let p = parse_compose_raw(raw);
+        assert_eq!(p.signal, Some(ComposeSignal::Send));
+        assert_eq!(p.text, "Hello, anon! tail");
+        assert_eq!(
+            p.files,
+            vec![
+                std::path::PathBuf::from("/tmp/cat.png"),
+                std::path::PathBuf::from("/tmp/a b.jpg")
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_cancel_and_empty_ref_only_lines() {
+        let raw = "file:///tmp/only.png\n\nline\n:cancel\n";
+        let p = parse_compose_raw(raw);
+        assert_eq!(p.signal, Some(ComposeSignal::Cancel));
+        assert_eq!(p.text, "line");
+        assert_eq!(p.files, vec![std::path::PathBuf::from("/tmp/only.png")]);
+    }
+
+    #[test]
+    fn parse_captcha_line_and_answers() {
+        let raw = "text\n:captcha 3 5 -1 2\n:send\n";
+        let p = parse_compose_raw(raw);
+        assert_eq!(p.text, "text");
+        assert_eq!(
+            p.captcha,
+            Some(vec![
+                "3".to_string(),
+                "5".to_string(),
+                "-1".to_string(),
+                "2".to_string()
+            ])
+        );
+        let tok = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(matches!(
+            parse_captcha_answer(Lang::En, &tok(&["3", "5", "-1", "2"]), 8),
+            CaptchaAnswer::Missing
+        ));
+        match parse_captcha_answer(Lang::En, &tok(&["1", "2", "3", "4"]), 8) {
+            CaptchaAnswer::Ready(v) => assert_eq!(v, vec![0, 1, 2, 3]),
+            _ => panic!("expected ready"),
+        }
+        assert!(matches!(
+            parse_captcha_answer(Lang::En, &tok(&["?", "2", "3", "4"]), 8),
+            CaptchaAnswer::Invalid(_)
+        ));
+        assert!(matches!(
+            parse_captcha_answer(Lang::En, &tok(&["9", "2", "3", "4"]), 8),
+            CaptchaAnswer::Invalid(_)
+        ));
+        let tmpl = compose_template(Lang::En);
+        assert!(tmpl.contains(":captcha ? ? ? ?"));
+        assert!(tmpl.contains("-1"));
+    }
+
+    #[test]
+    fn editor_argv_substitutes_or_appends_file() {
+        let p = std::path::Path::new("/tmp/post.txt");
+        let (prog, args) = editor_argv("nvim -u NONE {file}", p);
+        assert_eq!(prog, "nvim");
+        assert_eq!(args, vec!["-u", "NONE", "/tmp/post.txt"]);
+        let (prog, args) = editor_argv("nvim", p);
+        assert_eq!(prog, "nvim");
+        assert_eq!(args, vec!["/tmp/post.txt"]);
     }
 }
 

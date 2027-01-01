@@ -1458,6 +1458,467 @@ static TABLE: &[Row] = &[
             "复制链接：串链接（目录中为所选串）或帖子窗口中所显示的帖子链接",
         ],
     ),
+    // ---- external editor composer ----
+    (
+        "#chud: напишите пост ниже; file:///путь/к/файлу прикрепит файл и будет убран из текста",
+        [
+            "#chud: write your post below; file:///path/to/file attaches the file and is removed from the text",
+            "#chud: schreibe deinen Beitrag unten; file:///Pfad/zu/Datei hängt die Datei an und wird aus dem Text entfernt",
+            "#chud: escribe tu publicación abajo; file:///ruta/al/archivo adjunta el archivo y se elimina del texto",
+            "#chud: écrivez votre message ci-dessous ; file:///chemin/vers/fichier joint le fichier et est retiré du texte",
+            "#chud: 在下方写帖子；file:///文件路径 会附加该文件并从正文中移除",
+        ],
+    ),
+    (
+        "#chud: чтобы отправить, оставьте в конце отдельную строку :send",
+        [
+            "#chud: to send, leave a separate :send line at the end",
+            "#chud: zum Senden am Ende eine eigene Zeile :send stehen lassen",
+            "#chud: para enviar, deja una línea :send aparte al final",
+            "#chud: pour envoyer, laissez une ligne :send séparée à la fin",
+            "#chud: 要发送，请在末尾单独留一行 :send",
+        ],
+    ),
+    (
+        "#chud: чтобы отменить, оставьте отдельную строку :cancel или удалите этот файл",
+        [
+            "#chud: to cancel, leave a separate :cancel line or delete this file",
+            "#chud: zum Abbrechen eine eigene Zeile :cancel stehen lassen oder diese Datei löschen",
+            "#chud: para cancelar, deja una línea :cancel aparte o borra este archivo",
+            "#chud: pour annuler, laissez une ligne :cancel séparée ou supprimez ce fichier",
+            "#chud: 要取消，请单独留一行 :cancel 或删除此文件",
+        ],
+    ),
+    (
+        "сначала откройте доску или тред",
+        [
+            "open a board or thread first",
+            "öffne zuerst ein Board oder einen Thread",
+            "abre primero un tablero o un hilo",
+            "ouvrez d'abord un forum ou un fil",
+            "请先打开版块或主题",
+        ],
+    ),
+    (
+        "не удалось создать временный файл поста: {e}",
+        [
+            "could not create the post temp file: {e}",
+            "temporäre Beitragsdatei konnte nicht erstellt werden: {e}",
+            "no se pudo crear el archivo temporal de la publicación: {e}",
+            "impossible de créer le fichier temporaire du message : {e}",
+            "无法创建帖子临时文件：{e}",
+        ],
+    ),
+    (
+        "не удалось запустить редактор {editor}: {e}",
+        [
+            "could not start editor {editor}: {e}",
+            "Editor {editor} konnte nicht gestartet werden: {e}",
+            "no se pudo iniciar el editor {editor}: {e}",
+            "impossible de lancer l'éditeur {editor} : {e}",
+            "无法启动编辑器 {editor}：{e}",
+        ],
+    ),
+    (
+        "редактор открыт: {path}",
+        [
+            "editor opened: {path}",
+            "Editor geöffnet: {path}",
+            "editor abierto: {path}",
+            "éditeur ouvert : {path}",
+            "编辑器已打开：{path}",
+        ],
+    ),
+    (
+        "отправка отменена",
+        [
+            "sending cancelled",
+            "Senden abgebrochen",
+            "envío cancelado",
+            "envoi annulé",
+            "发送已取消",
+        ],
+    ),
+    (
+        "пост подготовлен: {chars} символов, файлов: {n}",
+        [
+            "post prepared: {chars} characters, files: {n}",
+            "Beitrag vorbereitet: {chars} Zeichen, Dateien: {n}",
+            "publicación preparada: {chars} caracteres, archivos: {n}",
+            "message préparé : {chars} caractères, fichiers : {n}",
+            "帖子已准备好：{chars} 个字符，文件：{n}",
+        ],
+    ),
+    (
+        "не удалось прочитать файл поста: {e}",
+        [
+            "could not read the post file: {e}",
+            "Beitragsdatei konnte nicht gelesen werden: {e}",
+            "no se pudo leer el archivo de la publicación: {e}",
+            "impossible de lire le fichier du message : {e}",
+            "无法读取帖子文件：{e}",
+        ],
+    ),
+    (
+        "файл не найден: {path}",
+        [
+            "file not found: {path}",
+            "Datei nicht gefunden: {path}",
+            "archivo no encontrado: {path}",
+            "fichier introuvable : {path}",
+            "找不到文件：{path}",
+        ],
+    ),
+    (
+        "Новый пост в /{board}/",
+        [
+            "New post in /{board}/",
+            "Neuer Beitrag in /{board}/",
+            "Nueva publicación en /{board}/",
+            "Nouveau message dans /{board}/",
+            "/{board}/ 新帖子",
+        ],
+    ),
+    (
+        "Ответ в /{board}/ · тред {thread}",
+        [
+            "Reply in /{board}/ · thread {thread}",
+            "Antwort in /{board}/ · Thread {thread}",
+            "Respuesta en /{board}/ · hilo {thread}",
+            "Réponse dans /{board}/ · fil {thread}",
+            "/{board}/ 回复 · 主题 {thread}",
+        ],
+    ),
+    (
+        "файл: {path}",
+        [
+            "file: {path}",
+            "Datei: {path}",
+            "archivo: {path}",
+            "fichier : {path}",
+            "文件：{path}",
+        ],
+    ),
+    (
+        "редактор: {editor}",
+        [
+            "editor: {editor}",
+            "Editor: {editor}",
+            "editor: {editor}",
+            "éditeur : {editor}",
+            "编辑器：{editor}",
+        ],
+    ),
+    (
+        "вложения: {n}",
+        [
+            "attachments: {n}",
+            "Anhänge: {n}",
+            "adjuntos: {n}",
+            "pièces jointes : {n}",
+            "附件：{n}",
+        ],
+    ),
+    (
+        "… ещё {n}",
+        [
+            "… and {n} more",
+            "… und {n} weitere",
+            "… y {n} más",
+            "… et {n} de plus",
+            "… 另有 {n} 个",
+        ],
+    ),
+    (
+        ":send — отправить · :cancel — отменить · Esc — отмена",
+        [
+            ":send — send · :cancel — cancel · Esc — cancel",
+            ":send — senden · :cancel — abbrechen · Esc — abbrechen",
+            ":send — enviar · :cancel — cancelar · Esc — cancelar",
+            ":send — envoyer · :cancel — annuler · Esc — annuler",
+            ":send — 发送 · :cancel — 取消 · Esc — 取消",
+        ],
+    ),
+    (
+        "текст пуст",
+        [
+            "text is empty",
+            "Text ist leer",
+            "el texto está vacío",
+            "le texte est vide",
+            "正文为空",
+        ],
+    ),
+    (
+        "команда редактора для написания постов (клавиша p): пусто — $VISUAL, затем $EDITOR, иначе vi; путь к временному файлу дописывается в конец, поддерживается подстановка {file}; в шаблоне есть строка :captcha для ответа капчи; пример: nvim или kitty -e nvim",
+        [
+            "editor command for posts (p): empty — $VISUAL, then $EDITOR, else vi; the temp file path is appended at the end, {file} substitution is supported; the template has a :captcha line for the captcha answer; e.g. nvim or kitty -e nvim",
+            "Editor-Befehl für Beiträge (p): leer — $VISUAL, dann $EDITOR, sonst vi; der Pfad der temporären Datei wird hinten angehängt, {file}-Substitution wird unterstützt; die Vorlage enthält eine Zeile :captcha für die Captcha-Antwort; z. B. nvim oder kitty -e nvim",
+            "comando del editor para publicaciones (p): vacío — $VISUAL, luego $EDITOR, si no vi; la ruta del archivo temporal se añade al final, se admite la sustitución {file}; la plantilla incluye una línea :captcha para la respuesta del captcha; p. ej. nvim o kitty -e nvim",
+            "commande de l'éditeur pour les messages (p) : vide — $VISUAL, puis $EDITOR, sinon vi ; le chemin du fichier temporaire est ajouté à la fin, la substitution {file} est prise en charge ; le modèle contient une ligne :captcha pour la réponse au captcha ; ex. nvim ou kitty -e nvim",
+            "发帖编辑器命令（p）：留空则依次 $VISUAL、$EDITOR，否则 vi；临时文件路径附加在末尾，支持 {file} 替换；模板中有用于填写验证码答案的 :captcha 行；例如 nvim 或 kitty -e nvim",
+        ],
+    ),
+    (
+        "написать пост во внешнем редакторе (editor_cmd): в треде — ответ, в каталоге/борде — новый тред; file://... в тексте прикрепляет файл, :send отправляет, :cancel или удаление файла отменяет; в окне показана капча, её номера вписываются в строку :captcha (1-8, -1 — такой фигуры нет среди иконок; отправка пока только на dvach)",
+        [
+            "write a post in an external editor (editor_cmd): in a thread — a reply, in the catalog/board — a new thread; file://... in the text attaches a file, :send posts, :cancel or deleting the file cancels; the window shows the captcha and its numbers go on the :captcha line (1-8, -1 — that shape is absent from the icons; posting is dvach-only for now)",
+            "Beitrag in einem externen Editor schreiben (editor_cmd): im Thread — eine Antwort, im Katalog/Board — ein neuer Thread; file://... im Text hängt eine Datei an, :send sendet, :cancel oder Löschen der Datei bricht ab; das Fenster zeigt das Captcha, seine Nummern stehen in der Zeile :captcha (1-8, -1 — diese Form fehlt unter den Symbolen; Senden vorerst nur auf dvach)",
+            "escribir una publicación en un editor externo (editor_cmd): en un hilo — una respuesta, en el catálogo/tablero — un hilo nuevo; file://... en el texto adjunta un archivo, :send envía, :cancel o borrar el archivo cancela; la ventana muestra el captcha y sus números se escriben en la línea :captcha (1-8, -1 — esa figura no está entre los iconos; por ahora solo se publica en dvach)",
+            "écrire un message dans un éditeur externe (editor_cmd) : dans un fil — une réponse, dans le catalogue/forum — un nouveau fil ; file://... dans le texte joint un fichier, :send envoie, :cancel ou supprimer le fichier annule ; la fenêtre affiche le captcha et ses numéros s'écrivent sur la ligne :captcha (1-8, -1 — cette forme n'est pas parmi les icônes ; envoi réservé à dvach pour le moment)",
+            "在外部编辑器中写帖子（editor_cmd）：主题中为回复，目录/版块中为新主题；正文中的 file://... 会附加文件，:send 发送，:cancel 或删除文件则取消；窗口中显示验证码，其编号写在 :captcha 行（1-8，-1 表示图标中没有该图形；目前仅支持 dvach 发帖）",
+        ],
+    ),
+    (
+        ":set editor_cmd <cmd>",
+        [
+            ":set editor_cmd <cmd>",
+            ":set editor_cmd <Befehl>",
+            ":set editor_cmd <cmd>",
+            ":set editor_cmd <cmd>",
+            ":set editor_cmd <命令>",
+        ],
+    ),
+    (
+        "команда редактора для постов (пусто — $VISUAL, затем $EDITOR, иначе vi); путь к временному файлу дописывается в конец или подставляется вместо {file}",
+        [
+            "editor command for posts (empty — $VISUAL, then $EDITOR, else vi); the temp file path is appended at the end or substituted for {file}",
+            "Editor-Befehl für Beiträge (leer — $VISUAL, dann $EDITOR, sonst vi); der Pfad der temporären Datei wird hinten angehängt oder für {file} eingesetzt",
+            "comando del editor para publicaciones (vacío — $VISUAL, luego $EDITOR, si no vi); la ruta del archivo temporal se añade al final o se sustituye por {file}",
+            "commande de l'éditeur pour les messages (vide — $VISUAL, puis $EDITOR, sinon vi) ; le chemin du fichier temporaire est ajouté à la fin ou remplace {file}",
+            "发帖用的编辑器命令（留空则依次 $VISUAL、$EDITOR，否则 vi）；临时文件路径附加在末尾或替换 {file}",
+        ],
+    ),
+    (
+        "настройки: site, theme, font и lang (списки с предпросмотром), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd, editor_cmd",
+        [
+            "settings: site, theme, font and lang (preview lists), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd, editor_cmd",
+            "Einstellungen: site, theme, font und lang (Vorschau-Listen), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd, editor_cmd",
+            "ajustes: site, theme, font y lang (listas con vista previa), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd, editor_cmd",
+            "réglages : site, theme, font et lang (listes avec aperçu), proxy, proxy_all, proxy_sites, firefox_profile, user_agent, save_dir, player_cmd, editor_cmd",
+            "设置：site、theme、font 和 lang（带预览的列表）、proxy、proxy_all、proxy_sites、firefox_profile、user_agent、save_dir、player_cmd、editor_cmd",
+        ],
+    ),
+    (
+        "#chud: капча показана в окне chud: фигуры на картинке и 8 пронумерованных иконок",
+        [
+            "#chud: the captcha is shown in the chud window: shapes on the picture and 8 numbered icons",
+            "#chud: Das Captcha wird im chud-Fenster angezeigt: Formen auf dem Bild und 8 nummerierte Symbole",
+            "#chud: el captcha se muestra en la ventana de chud: figuras en la imagen y 8 iconos numerados",
+            "#chud: le captcha est affiché dans la fenêtre chud : formes sur l'image et 8 icônes numérotées",
+            "#chud: 验证码显示在 chud 窗口中：图片中的图形和 8 个带编号的图标",
+        ],
+    ),
+    (
+        "#chud: в строке :captcha вместо ? впишите номера иконок (1-8), подходящих к фигурам на картинке",
+        [
+            "#chud: on the :captcha line replace ? with the icon numbers (1-8) matching the shapes on the picture",
+            "#chud: Ersetzen Sie in der Zeile :captcha die ? durch die Symbolnummern (1-8), die zu den Formen auf dem Bild passen",
+            "#chud: en la línea :captcha sustituya ? por los números de icono (1-8) que coincidan con las figuras de la imagen",
+            "#chud: sur la ligne :captcha remplacez ? par les numéros d'icône (1-8) correspondant aux formes de l'image",
+            "#chud: 在 :captcha 行中把 ? 替换为与图片图形匹配的图标编号 (1-8)",
+        ],
+    ),
+    (
+        "#chud: если нужной фигуры нет среди иконок, впишите -1 (универсальный токен «нет»)",
+        [
+            "#chud: if a shape is not among the icons, write -1 (universal \"absent\" token)",
+            "#chud: fehlt eine Form unter den Symbolen, schreiben Sie -1 (allgemeines Token für \"nicht vorhanden\")",
+            "#chud: si una figura no está entre los iconos, escriba -1 (token universal de \"ausente\")",
+            "#chud: si une forme n'est pas parmi les icônes, écrivez -1 (jeton universel « absent »)",
+            "#chud: 如果某个图形不在图标中，请写 -1（通用的“缺失”标记）",
+        ],
+    ),
+    (
+        "#chud: порядок фигур не важен; :send отправит пост после проверки капчи",
+        [
+            "#chud: shape order does not matter; :send will post after the captcha is checked",
+            "#chud: Die Reihenfolge der Formen ist egal; :send sendet den Beitrag nach der Captcha-Prüfung",
+            "#chud: el orden de las figuras no importa; :send enviará la publicación tras comprobar el captcha",
+            "#chud: l'ordre des formes n'a pas d'importance ; :send enverra le message après vérification du captcha",
+            "#chud: 图形顺序无关；:send 会在验证验证码后发送帖子",
+        ],
+    ),
+    (
+        "капча (впишите номера в :captcha)",
+        [
+            "captcha (write the numbers on the :captcha line)",
+            "Captcha (Nummern in :captcha eintragen)",
+            "captcha (escriba los números en :captcha)",
+            "captcha (indiquez les numéros dans :captcha)",
+            "验证码（在 :captcha 行填写编号）",
+        ],
+    ),
+    (
+        "капча в файле: {line}",
+        [
+            "captcha in file: {line}",
+            "Captcha in Datei: {line}",
+            "captcha en el archivo: {line}",
+            "captcha dans le fichier : {line}",
+            "文件中的验证码：{line}",
+        ],
+    ),
+    (
+        "капча ещё не загружена, подождите",
+        [
+            "captcha is not loaded yet, please wait",
+            "Captcha ist noch nicht geladen, bitte warten",
+            "el captcha aún no está cargado, espere",
+            "le captcha n'est pas encore chargé, veuillez patienter",
+            "验证码尚未加载，请稍候",
+        ],
+    ),
+    (
+        "капча загружается…",
+        [
+            "loading captcha…",
+            "Captcha wird geladen…",
+            "cargando captcha…",
+            "chargement du captcha…",
+            "正在加载验证码…",
+        ],
+    ),
+    (
+        "капча загружена: впишите номера в файл и :send",
+        [
+            "captcha loaded: write the numbers into the file and :send",
+            "Captcha geladen: Nummern in die Datei schreiben und :send",
+            "captcha cargado: escriba los números en el archivo y :send",
+            "captcha chargé : écrivez les numéros dans le fichier et :send",
+            "验证码已加载：请把编号写入文件并 :send",
+        ],
+    ),
+    (
+        "капча не принята: {reason}; обновите строку :captcha и :send",
+        [
+            "captcha not accepted: {reason}; update the :captcha line and :send",
+            "Captcha nicht akzeptiert: {reason}; aktualisieren Sie die Zeile :captcha und :send",
+            "captcha no aceptado: {reason}; actualice la línea :captcha y :send",
+            "captcha refusé : {reason} ; mettez à jour la ligne :captcha et :send",
+            "验证码未被接受：{reason}；请更新 :captcha 行并 :send",
+        ],
+    ),
+    (
+        "капча обновлена: впишите новые номера в файл",
+        [
+            "captcha refreshed: write the new numbers into the file",
+            "Captcha erneuert: schreiben Sie die neuen Nummern in die Datei",
+            "captcha renovado: escriba los nuevos números en el archivo",
+            "captcha renouvelé : écrivez les nouveaux numéros dans le fichier",
+            "验证码已刷新：请把新的编号写入文件",
+        ],
+    ),
+    (
+        "капча: {error}",
+        [
+            "captcha: {error}",
+            "Captcha: {error}",
+            "captcha: {error}",
+            "captcha : {error}",
+            "验证码：{error}",
+        ],
+    ),
+    (
+        "капча: в строке :captcha нужно 4 токена (номера иконок 1-8 или -1)",
+        [
+            "captcha: the :captcha line needs 4 tokens (icon numbers 1-8 or -1)",
+            "Captcha: Die Zeile :captcha braucht 4 Tokens (Symbolnummern 1-8 oder -1)",
+            "captcha: la línea :captcha necesita 4 tokens (números de icono 1-8 o -1)",
+            "captcha : la ligne :captcha demande 4 jetons (numéros d'icône 1-8 ou -1)",
+            "验证码：:captcha 行需要 4 个标记（图标编号 1-8 或 -1）",
+        ],
+    ),
+    (
+        "капча: в строке :captcha нужно 4 токена, сейчас {n}",
+        [
+            "captcha: the :captcha line needs 4 tokens, currently {n}",
+            "Captcha: Die Zeile :captcha braucht 4 Tokens, derzeit {n}",
+            "captcha: la línea :captcha necesita 4 tokens, ahora hay {n}",
+            "captcha : la ligne :captcha demande 4 jetons, actuellement {n}",
+            "验证码：:captcha 行需要 4 个标记，目前为 {n}",
+        ],
+    ),
+    (
+        "капча: есть -1; запрашиваю новую капчу — обновите строку :captcha и :send",
+        [
+            "captcha: -1 present; requesting a new captcha — update the :captcha line and :send",
+            "Captcha: -1 vorhanden; neue Captcha wird angefordert — Zeile :captcha und :send aktualisieren",
+            "captcha: hay -1; solicitando un nuevo captcha — actualice la línea :captcha y :send",
+            "captcha : -1 présent ; nouveau captcha demandé — mettez à jour la ligne :captcha et :send",
+            "验证码：出现 -1；正在请求新验证码——请更新 :captcha 行并 :send",
+        ],
+    ),
+    (
+        "капча: замените ? в строке :captcha номерами иконок (1-8) или -1",
+        [
+            "captcha: replace ? on the :captcha line with icon numbers (1-8) or -1",
+            "Captcha: Ersetzen Sie ? in der Zeile :captcha durch Symbolnummern (1-8) oder -1",
+            "captcha: sustituya ? en la línea :captcha por números de icono (1-8) o -1",
+            "captcha : remplacez ? dans la ligne :captcha par des numéros d'icône (1-8) ou -1",
+            "验证码：请把 :captcha 行中的 ? 替换为图标编号 (1-8) 或 -1",
+        ],
+    ),
+    (
+        "капча: не выбрано ни одной иконки",
+        [
+            "captcha: no icon selected",
+            "Captcha: kein Symbol ausgewählt",
+            "captcha: no se ha seleccionado ningún icono",
+            "captcha : aucune icône sélectionnée",
+            "验证码：未选择任何图标",
+        ],
+    ),
+    (
+        "капча: нужен номер иконки от 1 до {max} или -1, а не {token}",
+        [
+            "captcha: expected an icon number from 1 to {max} or -1, not {token}",
+            "Captcha: erwartet wird eine Symbolnummer von 1 bis {max} oder -1, nicht {token}",
+            "captcha: se espera un número de icono de 1 a {max} o -1, no {token}",
+            "captcha : il faut un numéro d'icône de 1 à {max} ou -1, pas {token}",
+            "验证码：应为 1 到 {max} 的图标编号或 -1，而不是 {token}",
+        ],
+    ),
+    (
+        "не удалось отправить пост: {error}",
+        [
+            "failed to post: {error}",
+            "Beitrag konnte nicht gesendet werden: {error}",
+            "no se pudo enviar la publicación: {error}",
+            "échec de l'envoi du message : {error}",
+            "发送帖子失败：{error}",
+        ],
+    ),
+    (
+        "отправка постов пока поддерживается только на dvach",
+        [
+            "posting is currently supported only on dvach",
+            "Beiträge senden wird derzeit nur auf dvach unterstützt",
+            "por ahora solo se puede publicar en dvach",
+            "l'envoi de messages n'est pris en charge que sur dvach pour le moment",
+            "目前仅支持在 dvach 上发帖",
+        ],
+    ),
+    (
+        "отправлено: пост №{no}",
+        [
+            "posted: post #{no}",
+            "Gesendet: Beitrag Nr. {no}",
+            "enviado: publicación n.º {no}",
+            "envoyé : message n° {no}",
+            "已发送：帖子 #{no}",
+        ],
+    ),
+    (
+        "отправляю пост…",
+        [
+            "posting…",
+            "Beitrag wird gesendet…",
+            "enviando publicación…",
+            "envoi du message…",
+            "正在发送帖子…",
+        ],
+    ),
 ];
 
 /// Translation of `key`; `Lang::Ru` returns the key itself, an unknown key

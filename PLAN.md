@@ -69,14 +69,15 @@ chud/
     config.rs    — Config (proxy, Firefox profile, theme, font, lang, sites) + load/save
     i18n.rs      — translations (en/ru/de/es/fr/zh), keyed by the Russian source string
     theme.rs     — colour palettes + WCAG contrast correction
-    cookies.rs   — reading a Firefox profile's cookies.sqlite
-    http.rs      — ureq client with proxy, cookies, UA, retries
+    cookies.rs   — Firefox cookies.sqlite import and persistent cookie jar
+    http.rs      — ureq client with proxy, cookie jar, POST/multipart, UA, retries
+    posting.rs   — dvach emoji captcha, sha512 proof-of-work, multipart posting
     model.rs     — normalised Board / Thread / Post / FileRef / Span
     sites.rs     — Site trait and 4chan / dvach / vichan A / vichan B adapters
                    + FoolFuuka archive fallback (archived.moe) for closed boards
                    + web link builders (thread_url/post_url) and parse_link
     htmltext.rs  — comment HTML → flat text + ranges (links, quotes, spoilers)
-    net.rs       — background worker: request queue (boards/catalog/thread/image) → events
+    net.rs       — background worker: request queue (boards/catalog/thread/image/captcha/post) → events
   docs/
     themes.gif   — README recording: a random 4chan /a/ thread in all 49 colour themes, 1 s per frame
 ```
@@ -99,7 +100,7 @@ at the pre-rename path `~/.config/chanreader/config.json` is copied over once):
   "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0",
   "font": "",
   "save_dir": "/home/rusty/Pictures/chud",
-  "player_cmd": "mpv",
+  "player_cmd/editor_cmd": "mpv",
   "sites": {
     "4chan":    {"base": "https://a.4cdn.org", "cdn": "https://i.4cdn.org", "kind": "chan4"},
     "dvach":    {"base": "https://2ch.su", "kind": "dvach", "boards_url": "/api/mobile/v2/boards"},
@@ -115,11 +116,13 @@ Proxy rules (`Config::use_proxy`): nothing is proxied when `proxy` is empty; wit
 `proxy_all` everything is; otherwise a site is proxied when its `need_proxy` flag is
 true or its name is listed in `proxy_sites`. The Firefox profile is read only for
 requests to the site's host (all cookies whose domain is a suffix of the host,
-expired ones dropped). `firefox_profile` is auto-detected by scanning
-`~/.mozilla/firefox` for `cookies.sqlite`, and `user_agent` from that profile's
-`compatibility.ini` (`LastVersion`/`Version` major). On a parse error the broken
-file is copied to `config.json.bak-<unix secs>` and the structured issue is
-surfaced in the status line (translated).
+expired ones dropped) as a fallback seed; cookies received from sites are kept in
+`~/.config/chud/cookies.json` (`Config::cookies_path`). `firefox_profile` is
+auto-detected by scanning `~/.mozilla/firefox` for `cookies.sqlite`, and
+`user_agent` from that profile's `compatibility.ini` (`LastVersion`/`Version`
+major). On a parse error the broken file is copied to
+`config.json.bak-<unix secs>` and the structured issue is surfaced in the status
+line (translated).
 
 ## 4. Model
 
@@ -149,19 +152,37 @@ vichan `…/res/{no}.html#q{post}`).
 
 ## 5. Network layer
 
-* `http.rs`: `Client { agent, cookie, had_cookie }`.
-  * `Client::new(cfg, site, host)` — `ureq::Proxy::new` when proxied, UA only when
-    non-empty, `http_status_as_error(false)`, timeout 30 s, cookies from the
-    Firefox profile when the site has `need_cookie`.
+* `http.rs`: `Client { agent, jar: Arc<Mutex<Jar>>, jar_path, had_cookie }`.
+  * `Client::new(proxy, ua, jar, jar_path)` — `ureq::Proxy::new` when proxied, UA
+    only when non-empty, `http_status_as_error(false)`, timeout 30 s. Every request
+    derives its `Cookie:` header from the jar for that URL; every response's
+    `Set-Cookie` is stored and, for persistent entries, written to
+    `~/.config/chud/cookies.json`.
   * `get_text(url)` / `get_bytes(url)`: retries on 403/429/5xx (4 attempts, delays
     0/400/1200/2500 ms), up to 32 MiB per body.
-* `cookies.rs`: copies `cookies.sqlite` (+ `-wal`/`-shm`) into a pid-keyed temp dir,
-  `SELECT host,name,value,expiry FROM moz_cookies`, skips expired rows, suffix-matches
-  the host with/without a leading dot; never fails hard.
-* `net.rs`: `Cmd::{Boards,Catalog,Thread,Image,Config}` and
-  `Ev::{Boards,Catalog,Thread,Image}`; a dispatcher thread re-reads `Config::load()`
-  per command and spawns a thread per command so blocking image downloads never
-  stall catalog loads. The UI never blocks.
+  * `post_json(url, body)` and `post_multipart(url, fields, file_field, files,
+    headers)`: single attempt (stateful), absorb response cookies.
+* `cookies.rs`: imports a Firefox profile's `cookies.sqlite` (copy + `-wal`/`-shm`
+  into a pid-keyed temp dir, `SELECT host,name,value,expiry FROM moz_cookies`,
+  skip expired, suffix-match the host) as non-persisted fallback entries; `Jar`
+  stores received cookies (domain/path/expiry/Secure, Max-Age and Expires parsed),
+  matches URLs, overwrites by name+domain+path and persists only site-received
+  cookies (`persist: true`). Never fails hard.
+* `net.rs`: `Cmd::{Boards,Catalog,Thread,Image,File,CaptchaStart,Post}` and
+  `Ev::{Boards,Catalog,Thread,Image,FileProgress,FileReady,Captcha,Posted}`; a
+  dispatcher thread re-reads `Config::load()` per command and spawns a thread per
+  command so blocking downloads/posting never stall catalog loads. The UI never
+  blocks.
+* `posting.rs`: dvach posting. `start_captcha` calls `/api/captcha/emoji/id` then
+  `/api/captcha/emoji/show?id=`, decodes the PNGs with `base64` (icon base64 strings
+  double as stable identities); `post_dvach` clicks the selected icons via
+  `/api/captcha/emoji/click`, follows the re-randomised keyboards by matching icon
+  identities, solves `sha512(template.replace("%d", i)) == hash` with `sha2`, then
+  POSTs multipart fields (`task=post`, board, thread, comment, `emoji_captcha_id`,
+  `2ch_challenge`, `file[]` attachments) to `/user/posting?nc=1`. A vanished target
+  or server captcha error becomes `PostOutcome::CaptchaRetry`, other error codes
+  become `PostOutcome::Failed`; success returns the post/thread number. Response
+  cookies (`usercode_auth`, `op_<board>_<thread>`) stay in the jar.
 
 ## 6. Adapters (sites.rs)
 
@@ -425,7 +446,8 @@ table. Scripts the UI font lacks (Chinese) fall back to a fontconfig match
 
 ## 13. Known limitations
 
-* No posting, captchas, passcodes, search or archives.
+* Posting is implemented only for dvach (emoji captcha + file uploads); other
+  sites are read-only, and passcodes/search are not supported.
 * No on-disk image cache (session memory only), no GIF/WebM animation.
 * No text selection inside posts (the `>>refs` are parsed but not clickable yet).
 * `soyjak.st` is not supported (truncated JSON).
@@ -440,6 +462,37 @@ table. Scripts the UI font lacks (Chinese) fall back to a fontconfig match
 
 ## 15. Deliberately out of scope for now
 
-Posting/captcha/passcodes, search, archives, media (webm player), soyjak.st,
-on-disk image cache, vim-style text selection (hit-testing via
+Posting on sites other than dvach, passcodes, search, soyjak.st, on-disk image
+cache, vim-style text selection (hit-testing via
 `TTF_GetTextSubStringForPoint` is left as a hook for later).
+
+
+## Composer (external editor) and posting
+
+`p` opens a post composer for the current board/thread (`thread = 0` for a new
+thread) on dvach; other adapters refuse with a status message.
+`Config.editor_cmd` (or `$VISUAL`/`$EDITOR`/`vi`) is spawned with a unique temp
+file under `$TMPDIR` whose `#chud` lines explain the format in the UI language.
+The template contains a `:captcha ? ? ? ?` line (four placeholders) in addition
+to the post text area. While the composer is open `Cmd::CaptchaStart` fetches a
+fresh captcha through `posting.rs`; `Ev::Captcha` pushes the challenge and 8
+keyboard PNGs into the shared texture cache under `captcha://<req>/...` keys and
+stores the id, proof-of-work challenge and keyboard base64 identities in
+`ComposeModal.captcha`. `draw_compose_modal` renders the challenge picture, the
+numbered keyboard icons, the parsed `:captcha` line, errors and the wrapped text
+preview (it covers the app footer, so it draws its own status/hint; while open
+only `Esc` is handled in chud and mouse events are ignored).
+
+A ~200 ms poll reads the file, strips `#chud` lines, recognises `:captcha`,
+`:send` and `:cancel`, extracts `file://` tokens into attachments (percent
+decoding; tokens removed from the text) and previews the body. The `:captcha`
+answer is four tokens: icon numbers 1–8 (0-based indices sent to the worker) or
+the universal, language-independent token `-1` for a shape absent from the
+keyboard; `?` placeholders and out-of-range tokens are validation errors. On
+`:send` the modal validates attachments, then sends `Cmd::Post` with the post
+text, files, captcha id/challenge, initial keyboard and selected indices; the
+modal stays open (posting flag) so a `CaptchaRetry` can refresh the captcha and
+ask for updated numbers. `Ev::Posted` closes/deletes the temp file on success
+(showing the post number and reloading the thread), or stores the localized
+error and lets the user edit the file again. `:cancel`, deleting the temp file
+or `Esc` cancels and kills only chud's own editor child process.

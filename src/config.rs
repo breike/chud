@@ -62,6 +62,9 @@ pub struct Config {
     /// appended as the last argument unless the command contains `{file}`;
     /// `{name}` expands to the attachment file name.
     pub player_cmd: String,
+    /// External editor command for writing posts. Empty means $VISUAL, then
+    /// $EDITOR, else `vi`; the temp file path is appended unless `{file}` is present.
+    pub editor_cmd: String,
     pub sites: BTreeMap<String, SiteCfg>,
 }
 
@@ -208,6 +211,7 @@ impl Default for Config {
             lang: "en".into(),
             save_dir: default_save_dir(),
             player_cmd: default_player_cmd(),
+            editor_cmd: String::new(),
             sites,
         }
     }
@@ -240,6 +244,10 @@ impl Config {
     }
     pub fn path() -> PathBuf {
         Self::dir().join("config.json")
+    }
+    /// chud's own cookie jar (cookies received from sites: usercode_auth, op_*, …).
+    pub fn cookies_path() -> PathBuf {
+        Self::dir().join("cookies.json")
     }
     /// Config location used before the reader was renamed (chanreader). A file
     /// found there is copied to the current location once, so an upgrade keeps

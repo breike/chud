@@ -142,6 +142,7 @@ spills out of a narrow window.
 | `user_agent` | User-Agent; defaults to the version from the profile's `compatibility.ini` (cf_clearance requires the UA of the Firefox that obtained the cookie) |
 | `save_dir` | folder the save-destination browser opens at for `Y` / `:save`, default `~/Pictures/chud` (`:set save_dir <dir>`); the file goes into the folder chosen in the browser |
 | `player_cmd` | player command run for videos, default `mpv`; the cached file path is appended as the last argument (`mpv <file>`), `{file}` and `{name}` placeholders are expanded (`:set player_cmd <cmd>`) |
+| `editor_cmd` | external editor command for writing posts (`p`); empty means `$VISUAL`, then `$EDITOR`, else `vi`; the temp file path is appended at the end or substituted for `{file}`; the template has a `:captcha` line for the captcha answer (`:set editor_cmd <cmd>`) |
 | `font` | path to the UI font; empty — pick a monospace font from the system (`fc-match monospace`) |
 | `sites` | instance table: `base`, `cdn`, `kind` (`chan4`/`dvach`/`vichan_a`/`vichan_b`), `need_proxy`, `need_cookie`, `boards_url` |
 
@@ -150,7 +151,7 @@ All of it can also be changed inside the reader: `s` opens the settings screen
 `font` and `lang`; `Esc` saves and closes), `T` / `Shift-T` cycle themes, and the
 command line accepts `:set proxy <url>`, `:set proxy_all on|off`,
 `:set proxy_sites 4chan,dvach`, `:set ffprofile <dir>`, `:set ua <string>`,
-`:set save_dir <dir>`, `:set player_cmd <cmd>`, `:set site <site>`, `:set font <name|path>`,
+`:set save_dir <dir>`, `:set player_cmd <cmd>`, `:set editor_cmd <cmd>`, `:set site <site>`, `:set font <name|path>`,
 `:set lang <code>`, `:theme <name>`. Every `:set` is written to `config.json`
 immediately and applies to the next request.
 
@@ -173,6 +174,7 @@ needs an adapter in `src/sites.rs`.
 | `Ctrl-D` / `Ctrl-U` | half a page down / up |
 | `Enter` / `o` | choose site → board → thread; inside a thread — open the selected post's files and `>>no` replies (several entries open the picker, a single `>>no` opens the post modal) |
 | `i` | the same as `Enter` inside a thread: the selected post's files and `>>no` replies |
+| `p` | write a post in the external editor (`editor_cmd`): in a thread a reply, in a catalog/board a new thread; `file://…` tokens attach files, the `:captcha` line answers the captcha shown in the window (`1`-`8`, `-1` if that shape is absent), `:send` / `:cancel` lines post or cancel (dvach only) |
 | `y` | copy a link to the clipboard: the open thread (or the thread selected in the catalog); inside the post modal — a direct link to the post shown |
 | `y` / `Y` (in the image viewer) | copy the image to the clipboard / pick a folder and save (`:copy`, `:save`) |
 | `h` / `Esc` / `Backspace` | back: thread → thread list → board list → site list |
@@ -208,6 +210,49 @@ the wheel scroll long posts, `Q` closes the modal; `y` inside the modal copies
 a direct link to the post shown (`…/thread/123#p456` on 4chan,
 `…/res/123.html#456` on dvach, `…/res/123.html#q456` on vichan,
 `archived.moe/<board>/post/<no>/` for archived boards).
+
+Writing posts (composer): `p` in a thread starts a reply, in a catalog or
+board a new thread. Posting is currently implemented for **dvach** (2ch.su /
+2ch.org); other sites show a status message instead of opening the composer.
+chud creates a temporary file and launches the configured editor (`editor_cmd`,
+falling back to `$VISUAL` → `$EDITOR` → `vi`); the file path replaces `{file}`
+or is appended as the last argument. The modal polls the file about five times
+a second, previews its contents, and shows the current captcha in its window:
+the 300×100 challenge picture plus the 8 keyboard icons numbered 1–8.
+
+The prepared template has this format (all `#chud:` lines are comments and
+are ignored; the format markers themselves are language-independent):
+
+```
+#chud: …instructions in the UI language…
+:captcha ? ? ? ?
+```
+
+Write the post text above the `:captcha` line. Look at the captcha picture in
+the chud window and replace the four `?` placeholders on the `:captcha` line
+with the numbers (1–8) of the keyboard icons matching the shapes on the
+picture, separated by spaces, for example `:captcha 3 5 7 2`; the order of the
+shapes does not matter. If a needed shape is **not present among the 8 icons**,
+write `-1` for that shape (`:captcha 3 -1 7 2`) — `-1` is a universal token
+that does not depend on the interface language. chud then fetches a fresh
+captcha, shows it in the window and waits for you to update the `:captcha`
+line (and keep the `:send` line).
+
+Any `file:///path` token anywhere in the text is collected as an attachment
+and removed from the message (percent-encode spaces as `%20`). A separate line
+`:send` submits the post: chud solves the captcha through the site API
+(following the re-randomised keyboard by the selected icon images and solving
+the sha512 `2ch_challenge` proof-of-work), uploads the attachments as
+multipart `file[]`, and shows the resulting post number in the status line. If
+a selected icon vanishes from a later keyboard or the captcha is rejected, a
+new captcha is loaded and the modal asks you to update `:captcha` and `:send`
+again. `:cancel` — or deleting the temp file, or `Esc` in chud — cancels.
+
+The HTTP client keeps its own cookie jar in `~/.config/chud/cookies.json`:
+cookies returned by the site (for example `usercode_auth` and
+`op_<board>_<thread>` after a successful post) are saved and sent on later
+requests, while cookies read from the Firefox profile are used as a read-only
+fallback seed.
 
 Image viewer: press `Enter` (or `i`) on a post with a file inside a thread — a
 full-window view opens over a dimmed translucent background with the image fitted
@@ -356,9 +401,11 @@ the height is not enough (`j`/`k`, `PgDn`/`PgUp`).
 
 ## Files on disk
 
-* `~/.config/chud/config.json` — settings (the only file the reader writes
-  outside caches and the save folder); a broken file is kept as
+* `~/.config/chud/config.json` — settings; a broken file is kept as
   `config.json.bak-<time>`.
+* `~/.config/chud/cookies.json` — chud's own cookie jar (cookies received
+  from sites such as `usercode_auth` and `op_<board>_<thread>`); safe to
+  delete, Firefox `cookies.sqlite` remains a read-only fallback.
 * `$TMPDIR/chud-img/<hash>.<ext>` — downloaded images and videos (the video
   cache reused across runs by `Space` in the viewer); safe to delete.
 * Saved files go into the folder chosen in the save-destination browser (the
@@ -398,12 +445,13 @@ src/main.rs      — event loop, state, vim keys, rendering (SDL3 + SDL3_ttf)
 src/config.rs    — config (~/.config/chud/config.json)
 src/i18n.rs      — UI translations (en/ru/de/es/fr/zh)
 src/theme.rs     — 49 colour palettes, self-contained in code, plus WCAG contrast fixes
-src/cookies.rs   — cookie import from a Firefox profile's cookies.sqlite
-src/http.rs      — ureq + SOCKS5 + cookies + retries on 403/429/5xx
+src/cookies.rs   — Firefox cookies.sqlite import + persistent cookie jar
+src/http.rs      — ureq + SOCKS5 + cookie jar + POST/multipart + retries
+src/posting.rs   — dvach emoji captcha, sha512 proof-of-work, multipart posting
 src/model.rs     — Board / Thread / Post / FileRef / Span
 src/sites.rs     — adapters: 4chan, dvach, vichan A (lainchan/leftypol), vichan B (endchan/kohlchan)
 src/htmltext.rs  — comment HTML → flat text + ranges (links, quotes, spoilers, >>refs)
-src/net.rs       — background request worker (boards, catalog, thread, images)
+src/net.rs       — background request worker (boards, catalog, thread, images, captcha, posting)
 docs/themes.gif  — the README recording: a random /a/ thread in all 49 colour themes (1 s per frame)
 ```
 

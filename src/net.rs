@@ -3,9 +3,10 @@
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::config::{Config, SiteCfg};
-use crate::cookies;
+use crate::cookies::{self, Jar};
 use crate::http::Client;
 use crate::model::{Board, Thread};
+use crate::posting::{self, CaptchaChallenge, CaptchaData, PostOutcome};
 use crate::sites::site_for;
 
 pub enum Cmd {
@@ -14,6 +15,22 @@ pub enum Cmd {
     Thread(String, String, u64),
     Image(String, String),
     File(String, String, std::path::PathBuf),
+    CaptchaStart {
+        req: u64,
+        site: String,
+    },
+    Post {
+        req: u64,
+        site: String,
+        board: String,
+        thread: u64,
+        text: String,
+        files: Vec<std::path::PathBuf>,
+        captcha_id: String,
+        challenge: CaptchaChallenge,
+        keyboard_b64: Vec<String>,
+        target_indices: Vec<usize>,
+    },
 }
 
 pub enum Ev {
@@ -23,9 +40,19 @@ pub enum Ev {
     Image(String, Result<Vec<u8>, String>),
     FileProgress(String, u64, Option<u64>),
     FileReady(String, Result<std::path::PathBuf, String>),
+    Captcha(u64, Result<CaptchaData, String>),
+    Posted(u64, Result<PostOutcome, String>),
 }
 
 pub(crate) fn make_client(cfg: &Config, site: &str) -> Result<(Client, SiteCfg), String> {
+    make_client_ex(cfg, site, false)
+}
+
+fn make_client_ex(
+    cfg: &Config,
+    site: &str,
+    seed_dvach_cookies: bool,
+) -> Result<(Client, SiteCfg), String> {
     let scfg = cfg
         .site_cfg(site)
         .cloned()
@@ -40,23 +67,27 @@ pub(crate) fn make_client(cfg: &Config, site: &str) -> Result<(Client, SiteCfg),
             .to_string()
     };
     let host = host_of(&scfg.base);
-    let mut pairs = Vec::new();
-    if scfg.need_cookie {
-        pairs.extend(cookies::load(&cfg.firefox_profile, &host));
+    let mut jar = Jar::load(&Config::cookies_path());
+    if scfg.need_cookie || (seed_dvach_cookies && scfg.kind == "dvach") {
+        let pairs = cookies::load(&cfg.firefox_profile, &host);
+        jar.seed_firefox(&host, &pairs);
     }
     if let Some(ab) = &scfg.archive_base {
         let ah = host_of(ab);
         if !ah.is_empty() && ah != host {
-            pairs.extend(cookies::load(&cfg.firefox_profile, &ah));
+            let pairs = cookies::load(&cfg.firefox_profile, &ah);
+            jar.seed_firefox(&ah, &pairs);
         }
     }
-    let cookie = cookies::header(&pairs);
     let proxy = if cfg.use_proxy(site) {
         Some(cfg.proxy.as_str())
     } else {
         None
     };
-    Ok((Client::new(proxy, &cfg.user_agent, cookie), scfg))
+    Ok((
+        Client::new(proxy, &cfg.user_agent, jar, Some(Config::cookies_path())),
+        scfg,
+    ))
 }
 
 fn run_cmd(cfg: &Config, cmd: Cmd, ev: &Sender<Ev>) {
@@ -111,6 +142,54 @@ fn run_cmd(cfg: &Config, cmd: Cmd, ev: &Sender<Ev>) {
                 Err(e) => Err(e),
             };
             let _ = ev.send(Ev::FileReady(url, res));
+        }
+        Cmd::CaptchaStart { req, site } => {
+            let res = match make_client_ex(cfg, &site, true) {
+                Ok((http, scfg)) => {
+                    if scfg.kind == "dvach" {
+                        posting::start_captcha(&http, &scfg)
+                    } else {
+                        Err("captcha: posting is supported only for dvach".into())
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            let _ = ev.send(Ev::Captcha(req, res));
+        }
+        Cmd::Post {
+            req,
+            site,
+            board,
+            thread,
+            text,
+            files,
+            captcha_id,
+            challenge,
+            keyboard_b64,
+            target_indices,
+        } => {
+            let res = match make_client_ex(cfg, &site, true) {
+                Ok((http, scfg)) => {
+                    if scfg.kind == "dvach" {
+                        posting::post_dvach(
+                            &http,
+                            &scfg,
+                            &board,
+                            thread,
+                            &text,
+                            &files,
+                            &captcha_id,
+                            &challenge,
+                            &keyboard_b64,
+                            &target_indices,
+                        )
+                    } else {
+                        Err("posting is supported only for dvach".into())
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            let _ = ev.send(Ev::Posted(req, res));
         }
     }
 }

@@ -1,16 +1,24 @@
-//! Tiny blocking HTTP client over ureq with optional SOCKS5 proxy, cookies, retries.
+//! Tiny blocking HTTP client over ureq with optional SOCKS5 proxy, a cookie
+//! jar (seeded from Firefox and persisted for our own sessions), retries.
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use ureq::unversioned::multipart::Form;
+
+use crate::cookies::Jar;
 
 #[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
-    cookie: Option<String>,
+    jar: Arc<Mutex<Jar>>,
+    jar_path: Option<PathBuf>,
     pub had_cookie: bool,
 }
 
 impl Client {
-    pub fn new(proxy: Option<&str>, ua: &str, cookie: Option<String>) -> Client {
+    pub fn new(proxy: Option<&str>, ua: &str, jar: Jar, jar_path: Option<PathBuf>) -> Client {
         let mut b = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)));
@@ -25,26 +33,56 @@ impl Client {
                 }
             }
         }
-        let had_cookie = cookie.is_some();
+        let had_cookie = !jar.cookies.is_empty();
         Client {
             agent: b.build().new_agent(),
-            cookie,
+            jar: Arc::new(Mutex::new(jar)),
+            jar_path,
             had_cookie,
         }
     }
 
-    fn get_once(&self, url: &str, want_bytes: bool) -> Result<(u16, Vec<u8>), String> {
-        let mut req = self.agent.get(url);
-        if let Some(c) = &self.cookie {
-            req = req.header("Cookie", c.as_str());
+    fn lock_jar(&self) -> std::sync::MutexGuard<'_, Jar> {
+        self.jar.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cookie_for(&self, url: &str) -> Option<String> {
+        self.lock_jar().header_for(url)
+    }
+
+    fn absorb_cookies(&self, url: &str, values: &[String]) {
+        if values.is_empty() {
+            return;
         }
-        let dbg = std::env::var("CHUD_DEBUG").is_ok();
-        if dbg {
-            eprintln!("[http] GET {} cookie={}", url, self.cookie.is_some());
+        {
+            let mut jar = self.lock_jar();
+            for v in values {
+                jar.store_set_cookie(url, v);
+            }
+            if let Some(path) = &self.jar_path {
+                jar.save(path);
+            }
         }
-        let mut resp = req.call().map_err(|e| e.to_string())?;
+    }
+
+    fn debug(&self) -> bool {
+        std::env::var("CHUD_DEBUG").is_ok()
+    }
+
+    fn read_response(
+        &self,
+        url: &str,
+        mut resp: ureq::http::Response<ureq::Body>,
+    ) -> Result<(u16, Vec<u8>), String> {
         let status = resp.status().as_u16();
-        if dbg {
+        let set_cookies: Vec<String> = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .collect();
+        if self.debug() {
             eprintln!("[http] status {} {}", status, url);
         }
         let body = resp
@@ -53,11 +91,25 @@ impl Client {
             .limit(32 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| e.to_string())?;
-        if dbg {
+        self.absorb_cookies(url, &set_cookies);
+        if self.debug() {
             eprintln!("[http] body {} bytes", body.len());
         }
-        let _ = want_bytes;
         Ok((status, body))
+    }
+
+    fn get_once(&self, url: &str, want_bytes: bool) -> Result<(u16, Vec<u8>), String> {
+        let mut req = self.agent.get(url);
+        let cookie = self.cookie_for(url);
+        if let Some(c) = &cookie {
+            req = req.header("Cookie", c.as_str());
+        }
+        if self.debug() {
+            eprintln!("[http] GET {} cookie={}", url, cookie.is_some());
+        }
+        let resp = req.call().map_err(|e| e.to_string())?;
+        let _ = want_bytes;
+        self.read_response(url, resp)
     }
 
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -91,6 +143,59 @@ impl Client {
         self.get(url)
     }
 
+    /// POST a JSON body once (no retry: posting/captcha requests are stateful).
+    pub fn post_json(&self, url: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+        let mut req = self
+            .agent
+            .post(url)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("Accept", "application/json, text/javascript, */*; q=0.01")
+            .header("X-Requested-With", "XMLHttpRequest");
+        let cookie = self.cookie_for(url);
+        if let Some(c) = &cookie {
+            req = req.header("Cookie", c.as_str());
+        }
+        if self.debug() {
+            eprintln!("[http] POST json {} cookie={}", url, cookie.is_some());
+        }
+        let resp = req.send(body.as_bytes()).map_err(|e| e.to_string())?;
+        self.read_response(url, resp)
+    }
+
+    /// POST a multipart/form-data form once. Text fields keep their order;
+    /// every file is attached under `file_field` with its own filename/MIME.
+    pub fn post_multipart(
+        &self,
+        url: &str,
+        fields: &[(String, String)],
+        file_field: &str,
+        files: &[PathBuf],
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(u16, Vec<u8>), String> {
+        let mut form = Form::new();
+        for (k, v) in fields {
+            form = form.text(k.as_str(), v.as_str());
+        }
+        for path in files {
+            let part = ureq::unversioned::multipart::Part::file(path)
+                .map_err(|e| format!("{}: {}", path.display(), e))?;
+            form = form.part(file_field, part);
+        }
+        let mut req = self.agent.post(url);
+        let cookie = self.cookie_for(url);
+        if let Some(c) = &cookie {
+            req = req.header("Cookie", c.as_str());
+        }
+        for (k, v) in extra_headers {
+            req = req.header(*k, *v);
+        }
+        if self.debug() {
+            eprintln!("[http] POST multipart {} cookie={}", url, cookie.is_some());
+        }
+        let resp = req.send(form).map_err(|e| e.to_string())?;
+        self.read_response(url, resp)
+    }
+
     /// Stream a (possibly large) file to `dst`, reporting progress as (got, total).
     /// Writes into a `.part` file and renames it into place on success; retries like get().
     pub fn get_to_file(
@@ -107,7 +212,8 @@ impl Client {
                 std::thread::sleep(Duration::from_millis(*delay));
             }
             let mut req = self.agent.get(url);
-            if let Some(c) = &self.cookie {
+            let cookie = self.cookie_for(url);
+            if let Some(c) = &cookie {
                 req = req.header("Cookie", c.as_str());
             }
             let resp = match req.call() {
@@ -118,9 +224,14 @@ impl Client {
                 }
             };
             let status = resp.status().as_u16();
+            let set_cookies: Vec<String> = resp
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+                .collect();
             if status != 200 {
-                let head: String = String::from_utf8_lossy(&[0u8; 0]).into_owned();
-                let _ = head;
                 last = format!("HTTP {} from {}", status, url);
                 if !matches!(status, 403 | 429 | 500..=599) {
                     break;
@@ -165,6 +276,7 @@ impl Client {
                 let _ = std::fs::remove_file(&part);
                 continue;
             }
+            self.absorb_cookies(url, &set_cookies);
             prog(got, total);
             if let Err(e) = std::fs::rename(&part, dst) {
                 let _ = std::fs::remove_file(&part);
